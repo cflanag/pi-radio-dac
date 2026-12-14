@@ -1,0 +1,40 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PiRadio DAC</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <main class="player">
+        <div class="brand">PIRADIO <span>DAC</span></div>
+        <div class="subtitle">INTERNET RADIO</div>
+
+        <div class="artwork">♫</div>
+
+        <h1 id="station">Connecting...</h1>
+        <p id="track">Waiting for player information</p>
+
+        <div class="controls">
+            <button onclick="control('previous')">|◀</button>
+            <button class="main-button" onclick="control('play')">▶</button>
+            <button class="main-button" onclick="control('pause')">Ⅱ</button>
+            <button onclick="control('stop')">■</button>
+            <button onclick="control('next')">▶|</button>
+        </div>
+
+        <div class="volume">
+            <label for="volume">VOLUME</label>
+            <input id="volume" type="range"
+                   min="0" max="100" value="100"
+                   onchange="setVolume(this.value)">
+            <span id="volume-value">100%</span>
+        </div>
+
+        <div id="connection">Checking connection...</div>
+    </main>
+    <script src="/app.js"></script>
+</body>
+</html>
