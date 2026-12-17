@@ -2,6 +2,7 @@
 from flask import Flask, jsonify, request, send_from_directory
 from mpd import MPDClient
 import feedparser
+from hashlib import sha256
 import ipaddress
 import json
 import os
@@ -9,8 +10,9 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
@@ -27,6 +29,10 @@ MPD_PORT = int(os.getenv("MPD_PORT", "6600"))
 SUBSCRIPTIONS_FILE = Path(__file__).resolve().parent.parent / "podcast_subscriptions.json"
 FEED_TIMEOUT_SECONDS = 8
 MAX_FEED_BYTES = 2 * 1024 * 1024
+EPISODE_DOWNLOAD_TIMEOUT_SECONDS = 30
+MAX_EPISODE_BYTES = 500 * 1024 * 1024
+EPISODE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+PODCAST_MUSIC_DIR = Path("/var/lib/mpd/music/podcasts")
 subscriptions_lock = threading.Lock()
 
 
@@ -100,6 +106,82 @@ def fetch_feed(url):
     if not parsed.version:
         raise FeedFetchError("The response is not a valid RSS or Atom feed")
     return parsed
+
+
+def download_episode(audio_url, subscription_id, episode_id):
+    """Download an MP3 atomically and return its MPD library-relative path."""
+    safe_audio_url = validate_feed_url(audio_url)
+    try:
+        safe_subscription_id = str(uuid.UUID(subscription_id))
+    except (ValueError, TypeError, AttributeError):
+        raise FeedFetchError("Invalid podcast subscription ID")
+
+    # Quote feed-provided IDs so they remain a single filename component.
+    safe_episode_id = quote(str(episode_id), safe="-_.~")
+    if safe_episode_id in ("", ".", ".."):
+        safe_episode_id = sha256(str(episode_id).encode("utf-8")).hexdigest()
+    if len(safe_episode_id.encode("utf-8")) > 180:
+        safe_episode_id = sha256(str(episode_id).encode("utf-8")).hexdigest()
+
+    relative_path = Path("podcasts") / safe_subscription_id / (safe_episode_id + ".mp3")
+    destination = PODCAST_MUSIC_DIR / safe_subscription_id / (safe_episode_id + ".mp3")
+    temp_path = None
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_file() and not destination.is_symlink():
+            existing_size = destination.stat().st_size
+            if 0 < existing_size <= MAX_EPISODE_BYTES:
+                return relative_path.as_posix()
+
+        episode_request = Request(safe_audio_url, headers={"User-Agent": "Mozilla/5.0"})
+        opener = build_opener(SafeRedirectHandler())
+        with opener.open(episode_request, timeout=EPISODE_DOWNLOAD_TIMEOUT_SECONDS) as response:
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    content_length_bytes = int(content_length)
+                except ValueError:
+                    content_length_bytes = None
+                if content_length_bytes is not None and content_length_bytes > MAX_EPISODE_BYTES:
+                    raise FeedFetchError("Episode exceeds the 500 MB download limit")
+
+            response_type = response.headers.get_content_type().lower()
+            if response_type not in (
+                "audio/mpeg", "audio/mp3", "audio/x-mp3", "application/octet-stream"
+            ):
+                raise FeedFetchError("Episode audio is not an MP3")
+
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=destination.parent,
+                prefix="." + safe_episode_id + ".", suffix=".part", delete=False
+            ) as output:
+                temp_path = Path(output.name)
+                total_bytes = 0
+                while True:
+                    chunk = response.read(EPISODE_DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_EPISODE_BYTES:
+                        raise FeedFetchError("Episode exceeds the 500 MB download limit")
+                    output.write(chunk)
+
+        if total_bytes == 0:
+            raise FeedFetchError("Episode download was empty")
+        os.chmod(temp_path, 0o640)
+        os.replace(temp_path, destination)
+        temp_path = None
+        return relative_path.as_posix()
+    except FeedFetchError:
+        raise
+    except (HTTPError, URLError, HTTPException, TimeoutError, OSError) as error:
+        raise FeedFetchError("Could not download episode: " + str(error))
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def load_subscriptions():
@@ -333,13 +415,23 @@ def play_podcast_episode(subscription_id):
     if media_type and not media_type.lower().startswith("audio/"):
         return jsonify({"error": "Episode enclosure is not an audio URL"}), 422
 
+    try:
+        playback_path = download_episode(audio_url, subscription_id, episode_id)
+    except FeedFetchError as error:
+        return jsonify({"error": str(error)}), 502
+
     client = None
     song_id = None
     try:
         client = get_mpd()
-        song_id = client.addid(audio_url)
+        song_id = client.addid(playback_path)
         client.playid(song_id)
-        return jsonify({"success": True, "episode": episode, "mpd_song_id": song_id})
+        return jsonify({
+            "success": True,
+            "episode": episode,
+            "playback_path": playback_path,
+            "mpd_song_id": song_id,
+        })
     except Exception as error:
         if client and song_id is not None:
             try:
