@@ -1,8 +1,18 @@
 
 from flask import Flask, jsonify, request, send_from_directory
 from mpd import MPDClient
+import feedparser
+import ipaddress
+import json
 import os
 from pathlib import Path
+import socket
+import tempfile
+import threading
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import uuid
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -14,6 +24,126 @@ app = Flask(
 
 MPD_HOST = os.getenv("MPD_HOST", "127.0.0.1")
 MPD_PORT = int(os.getenv("MPD_PORT", "6600"))
+SUBSCRIPTIONS_FILE = Path(__file__).resolve().parent.parent / "podcast_subscriptions.json"
+FEED_TIMEOUT_SECONDS = 8
+MAX_FEED_BYTES = 2 * 1024 * 1024
+subscriptions_lock = threading.Lock()
+
+
+class InvalidFeedURL(ValueError):
+    pass
+
+
+class FeedFetchError(ValueError):
+    pass
+
+
+def validate_feed_url(url):
+    if not isinstance(url, str) or not url.strip():
+        raise InvalidFeedURL("A feed_url is required")
+
+    try:
+        parsed = urlsplit(url.strip())
+        port = parsed.port
+    except ValueError:
+        raise InvalidFeedURL("Feed URL is malformed")
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise InvalidFeedURL("Feed URLs must use HTTP or HTTPS")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise InvalidFeedURL("Feed URL must include a valid host and no credentials")
+    if port is not None and not 1 <= port <= 65535:
+        raise InvalidFeedURL("Feed URL has an invalid port")
+
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        raise InvalidFeedURL("Localhost feed URLs are not allowed")
+    try:
+        addresses = {ipaddress.ip_address(hostname)}
+    except ValueError:
+        try:
+            addresses = {
+                ipaddress.ip_address(result[4][0])
+                for result in socket.getaddrinfo(hostname, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+            }
+        except (OSError, ValueError):
+            raise InvalidFeedURL("Feed host could not be resolved")
+    if not addresses or any(not address.is_global for address in addresses):
+        raise InvalidFeedURL("Feed URLs must point to a public host")
+
+    return parsed.geturl()
+
+
+class SafeRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            validate_feed_url(newurl)
+        except InvalidFeedURL as error:
+            raise FeedFetchError(str(error))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_feed(url):
+    safe_url = validate_feed_url(url)
+    opener = build_opener(SafeRedirectHandler())
+    feed_request = Request(safe_url, headers={"User-Agent": "PiRadio-DAC/1.0", "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml"})
+    try:
+        with opener.open(feed_request, timeout=FEED_TIMEOUT_SECONDS) as response:
+            body = response.read(MAX_FEED_BYTES + 1)
+            if len(body) > MAX_FEED_BYTES:
+                raise FeedFetchError("Feed exceeds the 2 MiB response limit")
+    except FeedFetchError:
+        raise
+    except (HTTPError, URLError, TimeoutError, OSError) as error:
+        raise FeedFetchError("Could not retrieve feed: " + str(error))
+
+    parsed = feedparser.parse(body)
+    if not parsed.version:
+        raise FeedFetchError("The response is not a valid RSS or Atom feed")
+    return parsed
+
+
+def load_subscriptions():
+    try:
+        with SUBSCRIPTIONS_FILE.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+        if not isinstance(data, list):
+            raise ValueError("Subscription data must be a list")
+        return data
+    except FileNotFoundError:
+        return []
+
+
+def save_subscriptions(subscriptions):
+    SUBSCRIPTIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=SUBSCRIPTIONS_FILE.parent, delete=False) as file:
+        json.dump(subscriptions, file, ensure_ascii=False, indent=2)
+        temp_path = Path(file.name)
+    os.replace(temp_path, SUBSCRIPTIONS_FILE)
+
+
+def episode_from_entry(entry):
+    enclosure_url = None
+    for link in entry.get("links", []):
+        if link.get("rel") == "enclosure" and link.get("href"):
+            enclosure_url = link["href"]
+            break
+    enclosures = entry.get("enclosures", [])
+    if not enclosure_url and enclosures:
+        enclosure_url = enclosures[0].get("href")
+
+    publication_date = entry.get("published") or entry.get("updated")
+    return {
+        "id": entry.get("id") or entry.get("guid") or enclosure_url,
+        "title": entry.get("title") or "Untitled episode",
+        "published": publication_date,
+        "audio_url": enclosure_url,
+    }
+
+
+def get_subscription(subscription_id):
+    with subscriptions_lock:
+        subscriptions = load_subscriptions()
+    return next((item for item in subscriptions if item.get("id") == subscription_id), None)
 
 
 def get_mpd():
@@ -92,6 +222,131 @@ def volume():
         return jsonify({"volume": value})
     except Exception as error:
         return jsonify({"error": str(error)}), 400
+    finally:
+        if client:
+            try:
+                client.close()
+                client.disconnect()
+            except Exception:
+                pass
+
+
+@app.route("/api/podcasts/subscriptions", methods=["GET", "POST"])
+def podcast_subscriptions():
+    if request.method == "GET":
+        try:
+            with subscriptions_lock:
+                subscriptions = load_subscriptions()
+            return jsonify({"subscriptions": subscriptions})
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+    feed_url = payload.get("feed_url")
+    try:
+        parsed_feed = fetch_feed(feed_url)
+        safe_url = validate_feed_url(feed_url)
+    except InvalidFeedURL as error:
+        return jsonify({"error": str(error)}), 400
+    except FeedFetchError as error:
+        return jsonify({"error": str(error)}), 422
+
+    subscription = {
+        "id": str(uuid.uuid4()),
+        "title": parsed_feed.feed.get("title") or safe_url,
+        "feed_url": safe_url,
+    }
+    try:
+        with subscriptions_lock:
+            subscriptions = load_subscriptions()
+            existing = next((item for item in subscriptions if item.get("feed_url") == safe_url), None)
+            if existing:
+                return jsonify({"subscription": existing, "already_subscribed": True}), 200
+            subscriptions.append(subscription)
+            save_subscriptions(subscriptions)
+        return jsonify({"subscription": subscription}), 201
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not save subscription: " + str(error)}), 500
+
+
+@app.route("/api/podcasts/subscriptions/<subscription_id>/episodes", methods=["GET"])
+def podcast_episodes(subscription_id):
+    try:
+        subscription = get_subscription(subscription_id)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+    if not subscription:
+        return jsonify({"error": "Podcast subscription not found"}), 404
+
+    try:
+        parsed_feed = fetch_feed(subscription.get("feed_url"))
+    except InvalidFeedURL as error:
+        return jsonify({"error": str(error)}), 422
+    except FeedFetchError as error:
+        return jsonify({"error": str(error)}), 502
+
+    episodes = [episode_from_entry(entry) for entry in parsed_feed.entries]
+    return jsonify({"subscription_id": subscription_id, "episodes": episodes})
+
+
+@app.route("/api/podcasts/subscriptions/<subscription_id>/play", methods=["POST"])
+def play_podcast_episode(subscription_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+    episode_id = payload.get("episode_id")
+    if not isinstance(episode_id, str) or not episode_id:
+        return jsonify({"error": "An episode_id is required"}), 400
+
+    try:
+        subscription = get_subscription(subscription_id)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+    if not subscription:
+        return jsonify({"error": "Podcast subscription not found"}), 404
+
+    try:
+        parsed_feed = fetch_feed(subscription.get("feed_url"))
+    except InvalidFeedURL as error:
+        return jsonify({"error": str(error)}), 422
+    except FeedFetchError as error:
+        return jsonify({"error": str(error)}), 502
+
+    selected = next((entry for entry in parsed_feed.entries
+                     if episode_from_entry(entry).get("id") == episode_id), None)
+    if selected is None:
+        return jsonify({"error": "Episode was not found in the current feed"}), 404
+
+    episode = episode_from_entry(selected)
+    audio_url = episode.get("audio_url")
+    if not audio_url:
+        return jsonify({"error": "Episode has no audio enclosure"}), 422
+    try:
+        audio_url = validate_feed_url(audio_url)
+    except InvalidFeedURL as error:
+        return jsonify({"error": "Unsupported audio URL: " + str(error)}), 422
+
+    media_type = next((link.get("type") for link in selected.get("links", [])
+                       if link.get("rel") == "enclosure" and link.get("href") == audio_url), None)
+    if media_type and not media_type.lower().startswith("audio/"):
+        return jsonify({"error": "Episode enclosure is not an audio URL"}), 422
+
+    client = None
+    song_id = None
+    try:
+        client = get_mpd()
+        song_id = client.addid(audio_url)
+        client.playid(song_id)
+        return jsonify({"success": True, "episode": episode, "mpd_song_id": song_id})
+    except Exception as error:
+        if client and song_id is not None:
+            try:
+                client.deleteid(song_id)
+            except Exception:
+                pass
+        return jsonify({"error": "MPD could not play this audio URL: " + str(error)}), 502
     finally:
         if client:
             try:
