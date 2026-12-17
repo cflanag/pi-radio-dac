@@ -152,12 +152,16 @@ input[type="range"] {
 }
 
 .podcast-form label,
-.podcast-picker label {
+.podcast-list-label {
     display: block;
     margin-bottom: 9px;
     color: #9eabb5;
     font-size: 11px;
     letter-spacing: 2px;
+}
+
+.podcast-list-label {
+    margin-top: 0;
 }
 
 .feed-entry {
@@ -224,7 +228,8 @@ button:disabled {
 }
 
 .feed-entry input:focus,
-.podcast-picker select:focus,
+.subscription-choice:focus-visible,
+.subscription-remove:focus-visible,
 button:focus-visible {
     outline: 2px solid #35c5b0;
     outline-offset: 2px;
@@ -257,8 +262,52 @@ button:focus-visible {
     min-width: 0;
 }
 
-.podcast-picker select {
-    height: 42px;
+.podcast-subscriptions {
+    display: grid;
+    gap: 8px;
+}
+
+.subscription-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+}
+
+.subscription-choice,
+.subscription-remove {
+    min-height: 44px;
+    border: 1px solid #3a4651;
+    border-radius: 10px;
+    font: inherit;
+    cursor: pointer;
+}
+
+.subscription-choice {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 12px;
+    background: #11171c;
+    color: #f0f3f5;
+    font-size: 14px;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.subscription-choice.is-selected {
+    border-color: #35c5b0;
+    background: #18312f;
+}
+
+.subscription-remove {
+    min-width: 76px;
+    padding: 0 10px;
+    background: #303b45;
+    color: #ffb0a7;
+    font-size: 12px;
+}
+
+.subscription-remove:hover {
+    background: #49343a;
 }
 
 .episode-list {

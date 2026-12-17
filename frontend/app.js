@@ -73,6 +73,9 @@ async function updateStatus() {
 updateStatus();
 setInterval(updateStatus, 5000);
 
+let podcastSubscriptions = [];
+let selectedPodcastSubscriptionId = "";
+
 function setPodcastMessage(message, type = "") {
     const messageElement = document.getElementById("podcast-message");
     messageElement.textContent = message;
@@ -94,53 +97,71 @@ async function readApiResponse(response, fallbackMessage) {
 }
 
 async function loadPodcastSubscriptions(selectedId = "") {
-    const select = document.getElementById("podcast-select");
     const refreshButton = document.getElementById("refresh-episodes");
-    select.disabled = true;
     refreshButton.disabled = true;
 
     try {
         const response = await fetch("/api/podcasts/subscriptions");
         const data = await readApiResponse(response, "Could not load podcast subscriptions.");
-        const subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+        podcastSubscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+        const selectedSubscription = podcastSubscriptions.find((item) => item.id === selectedId)
+            || podcastSubscriptions.find((item) => item.id === selectedPodcastSubscriptionId)
+            || podcastSubscriptions[0];
+        selectedPodcastSubscriptionId = selectedSubscription ? selectedSubscription.id : "";
+        renderPodcastSubscriptions();
 
-        select.replaceChildren();
-        const placeholder = document.createElement("option");
-        placeholder.value = "";
-        placeholder.textContent = subscriptions.length ? "Choose a podcast" : "No podcasts added yet";
-        select.append(placeholder);
-
-        subscriptions.forEach((subscription) => {
-            const option = document.createElement("option");
-            option.value = subscription.id;
-            option.textContent = subscription.title || subscription.feed_url || "Untitled podcast";
-            select.append(option);
-        });
-
-        select.disabled = subscriptions.length === 0;
-        const selectedSubscription = subscriptions.find((item) => item.id === selectedId);
-        if (selectedSubscription) {
-            select.value = selectedSubscription.id;
-        } else if (subscriptions.length) {
-            select.value = subscriptions[0].id;
-        }
-
-        refreshButton.disabled = !select.value;
-        if (select.value) {
-            await loadPodcastEpisodes(select.value);
+        refreshButton.disabled = !selectedPodcastSubscriptionId;
+        if (selectedPodcastSubscriptionId) {
+            await loadPodcastEpisodes(selectedPodcastSubscriptionId);
         } else {
             showEpisodeMessage("Add a podcast to see its episodes here.");
         }
     } catch (error) {
-        select.replaceChildren();
-        const option = document.createElement("option");
-        option.value = "";
-        option.textContent = "Could not load podcasts";
-        select.append(option);
-        select.disabled = true;
+        podcastSubscriptions = [];
+        selectedPodcastSubscriptionId = "";
+        renderPodcastSubscriptions("Could not load podcasts.");
         showEpisodeMessage("Podcast subscriptions could not be loaded.");
         setPodcastMessage(error.message || "Could not load podcast subscriptions.", "error");
     }
+}
+
+function renderPodcastSubscriptions(emptyMessage = "No podcasts added yet.") {
+    const list = document.getElementById("podcast-subscriptions");
+    list.replaceChildren();
+
+    if (!podcastSubscriptions.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-state";
+        empty.textContent = emptyMessage;
+        list.append(empty);
+        return;
+    }
+
+    podcastSubscriptions.forEach((subscription) => {
+        const row = document.createElement("div");
+        row.className = "subscription-row";
+
+        const choice = document.createElement("button");
+        choice.type = "button";
+        choice.className = "subscription-choice";
+        choice.textContent = subscription.title || subscription.feed_url || "Untitled podcast";
+        choice.dataset.subscriptionId = subscription.id;
+        choice.setAttribute("aria-pressed", String(subscription.id === selectedPodcastSubscriptionId));
+        if (subscription.id === selectedPodcastSubscriptionId) {
+            choice.classList.add("is-selected");
+        }
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "subscription-remove";
+        remove.textContent = "Remove";
+        remove.dataset.subscriptionId = subscription.id;
+        remove.dataset.subscriptionTitle = subscription.title || subscription.feed_url || "this podcast";
+        remove.setAttribute("aria-label", "Remove " + (subscription.title || "podcast"));
+
+        row.append(choice, remove);
+        list.append(row);
+    });
 }
 
 function showEpisodeMessage(message) {
@@ -222,7 +243,7 @@ async function loadPodcastEpisodes(subscriptionId) {
         showEpisodeMessage("Episodes could not be loaded.");
         setPodcastMessage(error.message || "Could not load episodes.", "error");
     } finally {
-        refreshButton.disabled = !document.getElementById("podcast-select").value;
+        refreshButton.disabled = !selectedPodcastSubscriptionId;
     }
 }
 
@@ -292,13 +313,63 @@ async function playPodcastEpisode(button) {
     }
 }
 
+async function removePodcastSubscription(button) {
+    const subscriptionId = button.dataset.subscriptionId;
+    const title = button.dataset.subscriptionTitle || "this podcast";
+    if (!subscriptionId || !window.confirm(
+        "Remove “" + title + "” from your subscriptions? Downloaded episodes will be kept."
+    )) {
+        return;
+    }
+
+    button.disabled = true;
+    setPodcastMessage("Removing podcast subscription...");
+    try {
+        const response = await fetch(
+            "/api/podcasts/subscriptions/" + encodeURIComponent(subscriptionId),
+            { method: "DELETE" }
+        );
+        await readApiResponse(response, "Could not remove this podcast.");
+
+        podcastSubscriptions = podcastSubscriptions.filter((item) => item.id !== subscriptionId);
+        const removedSelectedSubscription = selectedPodcastSubscriptionId === subscriptionId;
+        if (removedSelectedSubscription) {
+            selectedPodcastSubscriptionId = podcastSubscriptions.length ? podcastSubscriptions[0].id : "";
+        }
+        renderPodcastSubscriptions();
+        setPodcastMessage("Podcast subscription removed. Downloaded episodes were kept.", "success");
+
+        if (removedSelectedSubscription) {
+            if (selectedPodcastSubscriptionId) {
+                await loadPodcastEpisodes(selectedPodcastSubscriptionId);
+            } else {
+                showEpisodeMessage("Add a podcast to see its episodes here.");
+            }
+        }
+    } catch (error) {
+        button.disabled = false;
+        setPodcastMessage(error.message || "Could not remove this podcast.", "error");
+    }
+}
+
 document.getElementById("podcast-form").addEventListener("submit", addPodcast);
-document.getElementById("podcast-select").addEventListener("change", (event) => {
-    setPodcastMessage("");
-    loadPodcastEpisodes(event.currentTarget.value);
+document.getElementById("podcast-subscriptions").addEventListener("click", (event) => {
+    const removeButton = event.target.closest(".subscription-remove");
+    if (removeButton) {
+        removePodcastSubscription(removeButton);
+        return;
+    }
+
+    const choiceButton = event.target.closest(".subscription-choice");
+    if (choiceButton && choiceButton.dataset.subscriptionId !== selectedPodcastSubscriptionId) {
+        selectedPodcastSubscriptionId = choiceButton.dataset.subscriptionId;
+        renderPodcastSubscriptions();
+        setPodcastMessage("");
+        loadPodcastEpisodes(selectedPodcastSubscriptionId);
+    }
 });
 document.getElementById("refresh-episodes").addEventListener("click", () => {
-    loadPodcastEpisodes(document.getElementById("podcast-select").value);
+    loadPodcastEpisodes(selectedPodcastSubscriptionId);
 });
 document.getElementById("podcast-episodes").addEventListener("click", (event) => {
     const button = event.target.closest(".episode-play");

@@ -57,10 +57,10 @@
 
             <div class="podcast-library">
                 <div class="podcast-picker">
-                    <label for="podcast-select">YOUR PODCASTS</label>
-                    <select id="podcast-select" disabled>
-                        <option value="">Loading podcasts...</option>
-                    </select>
+                    <p class="podcast-list-label">YOUR PODCASTS</p>
+                    <div id="podcast-subscriptions" class="podcast-subscriptions" aria-label="Your podcasts">
+                        <p class="empty-state">Loading podcasts...</p>
+                    </div>
                 </div>
                 <button id="refresh-episodes" class="secondary-button" type="button" disabled>
                     Refresh episodes

@@ -370,6 +370,26 @@ def podcast_subscriptions():
         return jsonify({"error": "Could not save subscription: " + str(error)}), 500
 
 
+@app.route("/api/podcasts/subscriptions/<subscription_id>", methods=["DELETE"])
+def remove_podcast_subscription(subscription_id):
+    try:
+        uuid.UUID(subscription_id)
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "Invalid podcast subscription ID"}), 400
+
+    try:
+        with subscriptions_lock:
+            subscriptions = load_subscriptions()
+            remaining = [item for item in subscriptions if item.get("id") != subscription_id]
+            if len(remaining) == len(subscriptions):
+                return jsonify({"error": "Podcast subscription not found"}), 404
+            save_subscriptions(remaining)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not remove podcast subscription: " + str(error)}), 500
+
+    return jsonify({"success": True, "subscription_id": subscription_id})
+
+
 @app.route("/api/podcasts/subscriptions/<subscription_id>/episodes", methods=["GET"])
 def podcast_episodes(subscription_id):
     try:
