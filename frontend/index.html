@@ -8,32 +8,69 @@
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-    <main class="player">
-        <div class="brand">PIRADIO <span>DAC</span></div>
-        <div class="subtitle">INTERNET RADIO</div>
+    <main class="app-shell">
+        <section class="player" aria-label="Internet radio player">
+            <div class="brand">PIRADIO <span>DAC</span></div>
+            <div class="subtitle">INTERNET RADIO</div>
 
-        <div class="artwork">♫</div>
+            <div class="artwork">♫</div>
 
-        <h1 id="station">Connecting...</h1>
-        <p id="track">Waiting for player information</p>
+            <h1 id="station">Connecting...</h1>
+            <p id="track">Waiting for player information</p>
 
-        <div class="controls">
-            <button onclick="control('previous')">|◀</button>
-            <button class="main-button" onclick="control('play')">▶</button>
-            <button class="main-button" onclick="control('pause')">Ⅱ</button>
-            <button onclick="control('stop')">■</button>
-            <button onclick="control('next')">▶|</button>
-        </div>
+            <div class="controls">
+                <button onclick="control('previous')">|◀</button>
+                <button class="main-button" onclick="control('play')">▶</button>
+                <button class="main-button" onclick="control('pause')">Ⅱ</button>
+                <button onclick="control('stop')">■</button>
+                <button onclick="control('next')">▶|</button>
+            </div>
 
-        <div class="volume">
-            <label for="volume">VOLUME</label>
-            <input id="volume" type="range"
-                   min="0" max="100" value="100"
-                   onchange="setVolume(this.value)">
-            <span id="volume-value">100%</span>
-        </div>
+            <div class="volume">
+                <label for="volume">VOLUME</label>
+                <input id="volume" type="range"
+                       min="0" max="100" value="100"
+                       onchange="setVolume(this.value)">
+                <span id="volume-value">100%</span>
+            </div>
 
-        <div id="connection">Checking connection...</div>
+            <div id="connection">Checking connection...</div>
+        </section>
+
+        <section class="podcasts" aria-labelledby="podcasts-heading">
+            <div class="podcasts-header">
+                <div>
+                    <h2 id="podcasts-heading">PODCASTS</h2>
+                </div>
+            </div>
+
+            <form id="podcast-form" class="podcast-form">
+                <label for="podcast-feed-url">RSS FEED URL</label>
+                <div class="feed-entry">
+                    <input id="podcast-feed-url" name="feed_url" type="url"
+                           placeholder="https://example.com/feed.xml" required>
+                    <button class="action-button" type="submit">Add Podcast</button>
+                </div>
+            </form>
+
+            <p id="podcast-message" class="podcast-message" role="status" aria-live="polite"></p>
+
+            <div class="podcast-library">
+                <div class="podcast-picker">
+                    <label for="podcast-select">YOUR PODCASTS</label>
+                    <select id="podcast-select" disabled>
+                        <option value="">Loading podcasts...</option>
+                    </select>
+                </div>
+                <button id="refresh-episodes" class="secondary-button" type="button" disabled>
+                    Refresh episodes
+                </button>
+            </div>
+
+            <div id="podcast-episodes" class="episode-list" aria-live="polite">
+                <p class="empty-state">Add a podcast to see its episodes here.</p>
+            </div>
+        </section>
     </main>
     <script src="/app.js"></script>
 </body>
