@@ -131,7 +131,7 @@ def download_episode(audio_url, subscription_id, episode_id):
         if destination.is_file() and not destination.is_symlink():
             existing_size = destination.stat().st_size
             if 0 < existing_size <= MAX_EPISODE_BYTES:
-                return relative_path.as_posix()
+                return relative_path.as_posix(), False
 
         episode_request = Request(safe_audio_url, headers={"User-Agent": "Mozilla/5.0"})
         opener = build_opener(SafeRedirectHandler())
@@ -171,7 +171,7 @@ def download_episode(audio_url, subscription_id, episode_id):
         os.chmod(temp_path, 0o640)
         os.replace(temp_path, destination)
         temp_path = None
-        return relative_path.as_posix()
+        return relative_path.as_posix(), True
     except FeedFetchError:
         raise
     except (HTTPError, URLError, HTTPException, TimeoutError, OSError) as error:
@@ -234,6 +234,23 @@ def get_mpd():
     client.idletimeout = None
     client.connect(MPD_HOST, MPD_PORT)
     return client
+
+
+def ensure_podcast_episode_indexed(client, playback_path, was_downloaded):
+    """Update the podcasts database if needed and wait for MPD to finish."""
+    if not was_downloaded and client.find("file", playback_path):
+        return
+
+    client.update("podcasts")
+    while client.status().get("updating_db") is not None:
+        # MPD emits an update event when its asynchronous database job finishes.
+        # Recheck status after each event because an earlier start event may be pending.
+        client.idle("update")
+
+    if not client.find("file", playback_path):
+        raise RuntimeError(
+            "MPD database update finished, but the episode was not indexed: " + playback_path
+        )
 
 
 @app.route("/")
@@ -416,7 +433,7 @@ def play_podcast_episode(subscription_id):
         return jsonify({"error": "Episode enclosure is not an audio URL"}), 422
 
     try:
-        playback_path = download_episode(audio_url, subscription_id, episode_id)
+        playback_path, was_downloaded = download_episode(audio_url, subscription_id, episode_id)
     except FeedFetchError as error:
         return jsonify({"error": str(error)}), 502
 
@@ -424,6 +441,7 @@ def play_podcast_episode(subscription_id):
     song_id = None
     try:
         client = get_mpd()
+        ensure_podcast_episode_indexed(client, playback_path, was_downloaded)
         song_id = client.addid(playback_path)
         client.playid(song_id)
         return jsonify({
@@ -438,7 +456,7 @@ def play_podcast_episode(subscription_id):
                 client.deleteid(song_id)
             except Exception:
                 pass
-        return jsonify({"error": "MPD could not play this audio URL: " + str(error)}), 502
+        return jsonify({"error": "MPD could not index or play this podcast episode: " + str(error)}), 502
     finally:
         if client:
             try:
