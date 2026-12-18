@@ -70,6 +70,19 @@
             <div id="podcast-episodes" class="episode-list" aria-live="polite">
                 <p class="empty-state">Add a podcast to see its episodes here.</p>
             </div>
+
+            <section class="downloaded-library" aria-labelledby="downloads-heading">
+                <div class="downloaded-header">
+                    <h2 id="downloads-heading">DOWNLOADED EPISODES</h2>
+                    <button id="refresh-downloads" class="secondary-button" type="button">
+                        Refresh
+                    </button>
+                </div>
+                <p id="downloads-message" class="podcast-message" role="status" aria-live="polite">
+                    Loading downloaded episodes...
+                </p>
+                <div id="downloaded-episodes" class="episode-list" aria-live="polite"></div>
+            </section>
         </section>
     </main>
     <script src="/app.js"></script>

@@ -3,9 +3,11 @@ from flask import Flask, jsonify, request, send_from_directory
 from mpd import MPDClient
 import feedparser
 from hashlib import sha256
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import tempfile
@@ -27,6 +29,7 @@ app = Flask(
 MPD_HOST = os.getenv("MPD_HOST", "127.0.0.1")
 MPD_PORT = int(os.getenv("MPD_PORT", "6600"))
 SUBSCRIPTIONS_FILE = Path(__file__).resolve().parent.parent / "podcast_subscriptions.json"
+DOWNLOADS_METADATA_FILE = Path(__file__).resolve().parent.parent / "podcast_downloads.json"
 FEED_TIMEOUT_SECONDS = 8
 MAX_FEED_BYTES = 2 * 1024 * 1024
 EPISODE_DOWNLOAD_TIMEOUT_SECONDS = 30
@@ -34,6 +37,7 @@ MAX_EPISODE_BYTES = 500 * 1024 * 1024
 EPISODE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 PODCAST_MUSIC_DIR = Path("/var/lib/mpd/music/podcasts")
 subscriptions_lock = threading.Lock()
+downloads_lock = threading.Lock()
 
 
 class InvalidFeedURL(ValueError):
@@ -201,6 +205,83 @@ def save_subscriptions(subscriptions):
         json.dump(subscriptions, file, ensure_ascii=False, indent=2)
         temp_path = Path(file.name)
     os.replace(temp_path, SUBSCRIPTIONS_FILE)
+
+
+def load_download_metadata():
+    try:
+        with DOWNLOADS_METADATA_FILE.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+        if not isinstance(data, dict):
+            raise ValueError("Download metadata must be an object")
+        return data
+    except FileNotFoundError:
+        return {}
+
+
+def save_download_metadata(metadata):
+    DOWNLOADS_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=DOWNLOADS_METADATA_FILE.parent, delete=False) as file:
+        json.dump(metadata, file, ensure_ascii=False, indent=2)
+        temp_path = Path(file.name)
+    os.replace(temp_path, DOWNLOADS_METADATA_FILE)
+
+
+def download_id_for_path(relative_path):
+    return sha256(relative_path.encode("utf-8")).hexdigest()
+
+
+def podcast_downloads():
+    root = PODCAST_MUSIC_DIR.resolve()
+    with downloads_lock:
+        metadata = load_download_metadata()
+    downloads = []
+    if not root.is_dir():
+        return downloads
+    for path in root.rglob("*.mp3"):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            resolved = path.resolve(strict=True)
+            relative_to_root = resolved.relative_to(root)
+            relative_path = (Path("podcasts") / relative_to_root).as_posix()
+            stat = resolved.stat()
+            if not 0 < stat.st_size <= MAX_EPISODE_BYTES:
+                continue
+        except (OSError, ValueError):
+            continue
+        download_id = download_id_for_path(relative_path)
+        saved = metadata.get(download_id, {})
+        if not isinstance(saved, dict):
+            saved = {}
+        downloads.append({
+            "download_id": download_id,
+            "title": saved.get("title") or "Unknown episode",
+            "podcast_name": saved.get("podcast_name") or "",
+            "episode_id": saved.get("episode_id"),
+            "subscription_id": saved.get("subscription_id"),
+            "relative_path": relative_path,
+            "file_size": stat.st_size,
+            "download_date": saved.get("download_date") or datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+        })
+    downloads.sort(key=lambda item: item["download_date"] or "", reverse=True)
+    return downloads
+
+
+def resolve_download(download_id):
+    if not re.fullmatch(r"[a-f0-9]{64}", download_id or ""):
+        return None
+    item = next((entry for entry in podcast_downloads() if entry["download_id"] == download_id), None)
+    if not item:
+        return None
+    root = PODCAST_MUSIC_DIR.resolve()
+    candidate = (root / Path(item["relative_path"]).relative_to("podcasts")).resolve(strict=True)
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    if candidate.is_symlink() or not candidate.is_file():
+        return None
+    return item, candidate
 
 
 def episode_from_entry(entry):
@@ -457,6 +538,30 @@ def play_podcast_episode(subscription_id):
     except FeedFetchError as error:
         return jsonify({"error": str(error)}), 502
 
+    download_id = download_id_for_path(playback_path)
+    destination = PODCAST_MUSIC_DIR / Path(playback_path).relative_to("podcasts")
+    try:
+        with downloads_lock:
+            metadata = load_download_metadata()
+            previous_metadata = metadata.get(download_id, {})
+            if not isinstance(previous_metadata, dict):
+                previous_metadata = {}
+            metadata[download_id] = {
+                "title": episode.get("title") or "Unknown episode",
+                "podcast_name": subscription.get("title") or "",
+                "episode_id": episode_id,
+                "subscription_id": subscription_id,
+                "relative_path": playback_path,
+                "file_size": destination.stat().st_size,
+                "download_date": previous_metadata.get("download_date") or (
+                    datetime.now(timezone.utc).isoformat() if was_downloaded
+                    else datetime.fromtimestamp(destination.stat().st_mtime, timezone.utc).isoformat()
+                ),
+            }
+            save_download_metadata(metadata)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Episode was saved but its library metadata could not be saved: " + str(error)}), 500
+
     client = None
     song_id = None
     try:
@@ -484,6 +589,125 @@ def play_podcast_episode(subscription_id):
                 client.disconnect()
             except Exception:
                 pass
+
+
+@app.route("/api/podcasts/downloads", methods=["GET"])
+def list_podcast_downloads():
+    try:
+        return jsonify({"downloads": podcast_downloads()})
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not list downloaded episodes: " + str(error)}), 500
+
+
+@app.route("/api/podcasts/downloads/<download_id>/play", methods=["POST"])
+def play_downloaded_episode(download_id):
+    try:
+        resolved = resolve_download(download_id)
+    except (OSError, ValueError):
+        resolved = None
+    if not resolved:
+        return jsonify({"error": "Downloaded episode was not found"}), 404
+    item, _path = resolved
+    client = None
+    song_id = None
+    try:
+        client = get_mpd()
+        ensure_podcast_episode_indexed(client, item["relative_path"], False)
+        song_id = client.addid(item["relative_path"])
+        client.playid(song_id)
+        return jsonify({"success": True, "download_id": download_id, "mpd_song_id": song_id})
+    except Exception as error:
+        if client and song_id is not None:
+            try:
+                client.deleteid(song_id)
+            except Exception:
+                pass
+        return jsonify({"error": "MPD could not play this downloaded episode: " + str(error)}), 502
+    finally:
+        if client:
+            try:
+                client.close()
+                client.disconnect()
+            except Exception:
+                pass
+
+
+@app.route("/api/podcasts/downloads/<download_id>", methods=["DELETE"])
+def delete_downloaded_episode(download_id):
+    try:
+        resolved = resolve_download(download_id)
+    except (OSError, ValueError):
+        resolved = None
+    if not resolved:
+        return jsonify({"success": False, "deleted": False, "error": "Downloaded episode was not found"}), 404
+    item, path = resolved
+    client = None
+    file_deleted = False
+    metadata_deleted = False
+    metadata_error = None
+    mpd_update_error = None
+
+    def close_client():
+        if client:
+            try:
+                client.close()
+                client.disconnect()
+            except Exception:
+                pass
+
+    try:
+        client = get_mpd()
+        current = client.currentsong()
+        if current.get("file") == item["relative_path"]:
+            client.stop()
+        for queued in client.playlistinfo():
+            if queued.get("file") == item["relative_path"] and queued.get("id"):
+                client.deleteid(queued["id"])
+        with downloads_lock:
+            metadata = load_download_metadata()
+            path.unlink()
+            file_deleted = True
+            metadata.pop(download_id, None)
+            try:
+                save_download_metadata(metadata)
+                metadata_deleted = True
+            except Exception as error:
+                metadata_error = str(error)
+    except FileNotFoundError:
+        if not file_deleted:
+            close_client()
+            return jsonify({"success": False, "deleted": False, "error": "Downloaded episode file is missing"}), 404
+    except Exception as error:
+        if not file_deleted:
+            close_client()
+            return jsonify({
+                "success": False,
+                "deleted": False,
+                "error": "Could not delete downloaded episode: " + str(error),
+            }), 502
+
+    if file_deleted:
+        try:
+            client.update("podcasts")
+        except Exception as error:
+            mpd_update_error = str(error)
+
+    warnings = []
+    if metadata_error:
+        warnings.append("The episode file was deleted, but its metadata could not be removed: " + metadata_error)
+    if mpd_update_error:
+        warnings.append("The episode file was deleted, but MPD could not refresh its podcast database: " + mpd_update_error)
+    response = jsonify({
+        "success": file_deleted,
+        "deleted": file_deleted,
+        "metadata_deleted": metadata_deleted,
+        "mpd_update": "failed" if mpd_update_error else "requested",
+        "mpd_needs_attention": bool(mpd_update_error),
+        "warning": " ".join(warnings) if warnings else None,
+        "download_id": download_id,
+    })
+    close_client()
+    return response
 
 
 if __name__ == "__main__":

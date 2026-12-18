@@ -96,6 +96,121 @@ async function readApiResponse(response, fallbackMessage) {
     return data;
 }
 
+function formatFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "File size unavailable";
+    if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function setDownloadsMessage(message, type = "") {
+    const element = document.getElementById("downloads-message");
+    element.textContent = message;
+    element.className = "podcast-message" + (type ? " " + type : "");
+}
+
+async function loadDownloadedEpisodes(successMessage = "") {
+    const list = document.getElementById("downloaded-episodes");
+    const refresh = document.getElementById("refresh-downloads");
+    refresh.disabled = true;
+    setDownloadsMessage("Loading downloaded episodes...");
+    try {
+        const response = await fetch("/api/podcasts/downloads");
+        const data = await readApiResponse(response, "Could not load downloaded episodes.");
+        const downloads = Array.isArray(data.downloads) ? data.downloads : [];
+        list.replaceChildren();
+        if (!downloads.length) {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.textContent = "No downloaded episodes yet.";
+            list.append(empty);
+            setDownloadsMessage(successMessage || "Your downloaded episodes are up to date.", "success");
+            return;
+        }
+
+        downloads.forEach((episode) => {
+            const card = document.createElement("article");
+            card.className = "episode-card";
+            const details = document.createElement("div");
+            details.className = "episode-details";
+            const title = document.createElement("h3");
+            title.className = "episode-title";
+            title.textContent = episode.title || "Unknown episode";
+            const podcast = document.createElement("p");
+            podcast.className = "episode-date";
+            podcast.textContent = (episode.podcast_name || "Unknown podcast") + " · " + formatFileSize(episode.file_size);
+            details.append(title, podcast);
+
+            const actions = document.createElement("div");
+            actions.className = "download-actions";
+            const play = document.createElement("button");
+            play.type = "button";
+            play.className = "episode-play";
+            play.textContent = "Play";
+            play.dataset.downloadId = episode.download_id;
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "download-delete";
+            remove.textContent = "Delete";
+            remove.dataset.downloadId = episode.download_id;
+            remove.dataset.episodeTitle = episode.title || "this episode";
+            actions.append(play, remove);
+            card.append(details, actions);
+            list.append(card);
+        });
+        setDownloadsMessage(successMessage || downloads.length + " downloaded episode" + (downloads.length === 1 ? "" : "s") + " available.", "success");
+    } catch (error) {
+        list.replaceChildren();
+        const failed = document.createElement("p");
+        failed.className = "empty-state";
+        failed.textContent = "Downloaded episodes could not be loaded.";
+        list.append(failed);
+        setDownloadsMessage(error.message || "Could not load downloaded episodes.", "error");
+    } finally {
+        refresh.disabled = false;
+    }
+}
+
+async function playDownloadedEpisode(button) {
+    const id = button.dataset.downloadId;
+    if (!id) return;
+    button.disabled = true;
+    button.textContent = "Starting...";
+    setDownloadsMessage("Starting downloaded episode...");
+    try {
+        const response = await fetch("/api/podcasts/downloads/" + encodeURIComponent(id) + "/play", { method: "POST" });
+        await readApiResponse(response, "Could not play this downloaded episode.");
+        setDownloadsMessage("Downloaded episode started in the player.", "success");
+    } catch (error) {
+        setDownloadsMessage(error.message || "Could not play this downloaded episode.", "error");
+    } finally {
+        button.disabled = false;
+        button.textContent = "Play";
+    }
+}
+
+async function deleteDownloadedEpisode(button) {
+    const id = button.dataset.downloadId;
+    const title = button.dataset.episodeTitle || "this episode";
+    if (!id || !window.confirm("Delete “" + title + "” from downloaded episodes? This will not remove its podcast subscription.")) return;
+    button.disabled = true;
+    setDownloadsMessage("Deleting downloaded episode...");
+    try {
+        const response = await fetch("/api/podcasts/downloads/" + encodeURIComponent(id), { method: "DELETE" });
+        const result = await readApiResponse(response, "Could not delete this downloaded episode.");
+        await loadDownloadedEpisodes();
+        if (result.deleted && (result.mpd_needs_attention || result.metadata_deleted === false)) {
+            setDownloadsMessage(result.warning || "The episode was deleted, but MPD needs attention.", "warning");
+        } else if (result.deleted) {
+            setDownloadsMessage("Downloaded episode deleted.", "success");
+        } else {
+            setDownloadsMessage("The episode was not deleted.", "error");
+        }
+    } catch (error) {
+        button.disabled = false;
+        setDownloadsMessage(error.message || "Could not delete this downloaded episode.", "error");
+    }
+}
+
 async function loadPodcastSubscriptions(selectedId = "") {
     const refreshButton = document.getElementById("refresh-episodes");
     refreshButton.disabled = true;
@@ -305,6 +420,7 @@ async function playPodcastEpisode(button) {
         );
         await readApiResponse(response, "Could not start this episode.");
         setPodcastMessage("Episode started in the player.", "success");
+        await loadDownloadedEpisodes();
     } catch (error) {
         setPodcastMessage(error.message || "Could not start this episode.", "error");
     } finally {
@@ -377,5 +493,13 @@ document.getElementById("podcast-episodes").addEventListener("click", (event) =>
         playPodcastEpisode(button);
     }
 });
+document.getElementById("refresh-downloads").addEventListener("click", () => loadDownloadedEpisodes());
+document.getElementById("downloaded-episodes").addEventListener("click", (event) => {
+    const playButton = event.target.closest(".episode-play");
+    const deleteButton = event.target.closest(".download-delete");
+    if (playButton && !playButton.disabled) playDownloadedEpisode(playButton);
+    if (deleteButton && !deleteButton.disabled) deleteDownloadedEpisode(deleteButton);
+});
 
 loadPodcastSubscriptions();
+loadDownloadedEpisodes();

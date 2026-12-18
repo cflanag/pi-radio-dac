@@ -4,3 +4,4 @@ __pycache__/
 .env
 .pytest_cache/
 podcast_subscriptions.json
+podcast_downloads.json
