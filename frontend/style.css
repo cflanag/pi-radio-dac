@@ -269,6 +269,23 @@ button:focus-visible {
     color: #ffd27a;
 }
 
+.storage-summary {
+    margin: 0 0 12px;
+    padding: 11px 12px;
+    border: 1px solid #303a44;
+    border-radius: 10px;
+    background: #151b20;
+    color: #9eabb5;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.storage-summary.warning {
+    border-color: #705b35;
+    background: #2d281d;
+    color: #ffd27a;
+}
+
 .podcast-library {
     display: flex;
     align-items: end;

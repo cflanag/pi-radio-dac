@@ -98,8 +98,30 @@ async function readApiResponse(response, fallbackMessage) {
 
 function formatFileSize(bytes) {
     if (!Number.isFinite(bytes) || bytes < 0) return "File size unavailable";
-    if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " KB";
-    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    if (bytes < 1024) return Math.round(bytes) + " B";
+    const kilobytes = bytes / 1024;
+    if (kilobytes < 1024) return kilobytes.toFixed(kilobytes < 10 ? 1 : 0) + " KB";
+    const megabytes = kilobytes / 1024;
+    if (megabytes < 1024) return megabytes.toFixed(1) + " MB";
+    return (megabytes / 1024).toFixed(1) + " GB";
+}
+
+function renderStorageSummary(storage) {
+    const summary = document.getElementById("storage-summary");
+    summary.replaceChildren();
+    summary.className = "storage-summary";
+    if (!storage || !storage.available) {
+        summary.textContent = "Pi filesystem storage information is unavailable.";
+        return;
+    }
+
+    summary.textContent = "Podcast downloads: " + formatFileSize(storage.podcast_bytes)
+        + " · Pi filesystem: " + formatFileSize(storage.filesystem_total_bytes) + " total"
+        + " · " + formatFileSize(storage.filesystem_free_bytes) + " free";
+    if (storage.low_space) {
+        summary.classList.add("warning");
+        summary.textContent += " · Low disk space";
+    }
 }
 
 function setDownloadsMessage(message, type = "") {
@@ -116,6 +138,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
     try {
         const response = await fetch("/api/podcasts/downloads");
         const data = await readApiResponse(response, "Could not load downloaded episodes.");
+        renderStorageSummary(data.storage);
         const downloads = Array.isArray(data.downloads) ? data.downloads : [];
         list.replaceChildren();
         if (!downloads.length) {
@@ -159,6 +182,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
         });
         setDownloadsMessage(successMessage || downloads.length + " downloaded episode" + (downloads.length === 1 ? "" : "s") + " available.", "success");
     } catch (error) {
+        renderStorageSummary(null);
         list.replaceChildren();
         const failed = document.createElement("p");
         failed.className = "empty-state";

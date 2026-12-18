@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import socket
 import tempfile
@@ -35,6 +36,7 @@ MAX_FEED_BYTES = 2 * 1024 * 1024
 EPISODE_DOWNLOAD_TIMEOUT_SECONDS = 30
 MAX_EPISODE_BYTES = 500 * 1024 * 1024
 EPISODE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+LOW_DISK_SPACE_MIN_BYTES = 1024 ** 3
 PODCAST_MUSIC_DIR = Path("/var/lib/mpd/music/podcasts")
 subscriptions_lock = threading.Lock()
 downloads_lock = threading.Lock()
@@ -265,6 +267,56 @@ def podcast_downloads():
         })
     downloads.sort(key=lambda item: item["download_date"] or "", reverse=True)
     return downloads
+
+
+def podcast_storage_summary(downloads):
+    podcast_bytes = sum(episode["file_size"] for episode in downloads)
+    storage_path = PODCAST_MUSIC_DIR
+    while True:
+        try:
+            if storage_path.is_dir():
+                break
+        except OSError:
+            pass
+        parent = storage_path.parent
+        if parent == storage_path:
+            return {
+                "available": False,
+                "podcast_bytes": podcast_bytes,
+                "filesystem_total_bytes": None,
+                "filesystem_used_bytes": None,
+                "filesystem_free_bytes": None,
+                "low_space": False,
+                "low_space_threshold_bytes": None,
+                "error": "Filesystem storage information is unavailable.",
+            }
+        storage_path = parent
+
+    try:
+        usage = shutil.disk_usage(storage_path)
+    except OSError:
+        return {
+            "available": False,
+            "podcast_bytes": podcast_bytes,
+            "filesystem_total_bytes": None,
+            "filesystem_used_bytes": None,
+            "filesystem_free_bytes": None,
+            "low_space": False,
+            "low_space_threshold_bytes": None,
+            "error": "Filesystem storage information is unavailable.",
+        }
+
+    threshold = max(LOW_DISK_SPACE_MIN_BYTES, int(usage.total * 0.10))
+    return {
+        "available": True,
+        "podcast_bytes": podcast_bytes,
+        "filesystem_total_bytes": usage.total,
+        "filesystem_used_bytes": usage.used,
+        "filesystem_free_bytes": usage.free,
+        "low_space": usage.free < threshold,
+        "low_space_threshold_bytes": threshold,
+        "error": None,
+    }
 
 
 def resolve_download(download_id):
@@ -594,7 +646,11 @@ def play_podcast_episode(subscription_id):
 @app.route("/api/podcasts/downloads", methods=["GET"])
 def list_podcast_downloads():
     try:
-        return jsonify({"downloads": podcast_downloads()})
+        downloads = podcast_downloads()
+        return jsonify({
+            "downloads": downloads,
+            "storage": podcast_storage_summary(downloads),
+        })
     except (OSError, ValueError, json.JSONDecodeError) as error:
         return jsonify({"error": "Could not list downloaded episodes: " + str(error)}), 500
 
