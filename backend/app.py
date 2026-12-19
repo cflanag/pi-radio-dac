@@ -15,7 +15,7 @@ import tempfile
 import threading
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
@@ -653,6 +653,183 @@ def list_podcast_downloads():
         })
     except (OSError, ValueError, json.JSONDecodeError) as error:
         return jsonify({"error": "Could not list downloaded episodes: " + str(error)}), 500
+
+
+@app.route("/api/podcasts/downloads/recover", methods=["POST"])
+def recover_podcast_download_metadata():
+    """Fill missing library metadata using exact IDs from current subscription feeds."""
+    counts = {"scanned": 0, "recovered": 0, "unmatched": 0, "skipped": 0, "feed_errors": 0}
+    root = PODCAST_MUSIC_DIR.resolve()
+    if not root.is_dir():
+        return jsonify(counts)
+
+    try:
+        with subscriptions_lock:
+            subscriptions = load_subscriptions()
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+
+    try:
+        with downloads_lock:
+            existing_metadata = load_download_metadata()
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not read download metadata: " + str(error)}), 500
+
+    def is_known(value, placeholders):
+        return isinstance(value, str) and bool(value.strip()) and value.strip() not in placeholders
+
+    def is_valid_file_size(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    def is_valid_download_date(value):
+        if not isinstance(value, str) or not value.strip():
+            return False
+        try:
+            datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            return True
+        except ValueError:
+            return False
+
+    def needs_recovery(record):
+        if not isinstance(record, dict):
+            record = {}
+        return not (
+            is_known(record.get("title"), {"Unknown episode", "Untitled episode"})
+            and is_known(record.get("podcast_name"), {"Unknown podcast"})
+            and is_known(record.get("episode_id"), set())
+            and is_known(record.get("subscription_id"), set())
+            and is_known(record.get("relative_path"), set())
+            and is_valid_file_size(record.get("file_size"))
+            and is_valid_download_date(record.get("download_date"))
+        )
+
+    subscriptions_by_id = {}
+    for subscription in subscriptions:
+        if not isinstance(subscription, dict):
+            continue
+        try:
+            subscription_id = str(uuid.UUID(subscription.get("id", "")))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        subscriptions_by_id[subscription_id] = subscription
+
+    candidates = []
+    try:
+        paths = list(root.rglob("*.mp3"))
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            if path.is_symlink() or not path.is_file():
+                counts["skipped"] += 1
+                continue
+            resolved = path.resolve(strict=True)
+            relative = resolved.relative_to(root)
+            stat = resolved.stat()
+            if not 0 < stat.st_size <= MAX_EPISODE_BYTES:
+                counts["skipped"] += 1
+                continue
+            if len(relative.parts) != 2 or relative.suffix.lower() != ".mp3":
+                counts["skipped"] += 1
+                continue
+            subscription_id = str(uuid.UUID(relative.parts[0]))
+            episode_id = unquote(relative.stem)
+            if not episode_id or episode_id in (".", ".."):
+                counts["skipped"] += 1
+                continue
+            counts["scanned"] += 1
+            relative_path = (Path("podcasts") / relative).as_posix()
+            download_id = download_id_for_path(relative_path)
+            if not needs_recovery(existing_metadata.get(download_id, {})):
+                continue
+            subscription = subscriptions_by_id.get(subscription_id)
+            if not subscription:
+                counts["unmatched"] += 1
+                continue
+            candidates.append({
+                "download_id": download_id,
+                "relative_path": relative_path,
+                "subscription_id": subscription_id,
+                "episode_id": episode_id,
+                "file_size": stat.st_size,
+                "download_date": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+            })
+        except (OSError, ValueError):
+            counts["skipped"] += 1
+
+    feeds = {}
+    for subscription in subscriptions_by_id.values():
+        sid = str(uuid.UUID(subscription["id"]))
+        if not any(item["subscription_id"] == sid for item in candidates):
+            continue
+        try:
+            feed = fetch_feed(subscription.get("feed_url"))
+            index = {}
+            for entry in feed.entries:
+                identifiers = (entry.get("id"), entry.get("guid"))
+                for identifier in identifiers:
+                    if isinstance(identifier, str) and identifier:
+                        index.setdefault(identifier, []).append(entry)
+            feeds[sid] = (subscription, index)
+        except Exception as error:
+            # A failure for one subscription must not block other feeds from recovering.
+            feeds[sid] = error
+            counts["feed_errors"] += 1
+
+    recovered_updates = []
+    for candidate in candidates:
+        feed_info = feeds.get(candidate["subscription_id"])
+        if isinstance(feed_info, Exception) or feed_info is None:
+            counts["unmatched"] += 1
+            continue
+        subscription, index = feed_info
+        matches = index.get(candidate["episode_id"], [])
+        # The same entry can expose the same value as both id and guid; count entries, not fields.
+        unique_entries = {id(entry): entry for entry in matches}
+        if len(unique_entries) != 1:
+            counts["unmatched"] += 1
+            continue
+        entry = next(iter(unique_entries.values()))
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            counts["unmatched"] += 1
+            continue
+        recovered_updates.append((candidate, title.strip(), subscription.get("title") or ""))
+
+    try:
+        with downloads_lock:
+            metadata = load_download_metadata()
+            for candidate, title, podcast_name in recovered_updates:
+                record = metadata.get(candidate["download_id"], {})
+                if not isinstance(record, dict):
+                    record = {}
+                record = dict(record)
+                changed = False
+                if not is_known(record.get("title"), {"Unknown episode", "Untitled episode"}):
+                    record["title"] = title
+                    changed = True
+                if not is_known(record.get("podcast_name"), {"Unknown podcast"}):
+                    record["podcast_name"] = podcast_name
+                    changed = True
+                for field in ("episode_id", "subscription_id", "relative_path"):
+                    if not is_known(record.get(field), set()):
+                        record[field] = candidate[field]
+                        changed = True
+                if not is_valid_file_size(record.get("file_size")):
+                    record["file_size"] = candidate["file_size"]
+                    changed = True
+                if not is_valid_download_date(record.get("download_date")):
+                    record["download_date"] = candidate["download_date"]
+                    changed = True
+                if changed:
+                    metadata[candidate["download_id"]] = record
+                    counts["recovered"] += 1
+            if counts["recovered"]:
+                save_download_metadata(metadata)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not save recovered metadata: " + str(error)}), 500
+
+    return jsonify(counts)
 
 
 @app.route("/api/podcasts/downloads/<download_id>/play", methods=["POST"])

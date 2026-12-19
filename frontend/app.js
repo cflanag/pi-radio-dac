@@ -75,6 +75,7 @@ setInterval(updateStatus, 5000);
 
 let podcastSubscriptions = [];
 let selectedPodcastSubscriptionId = "";
+let recoveringDownloadMetadata = false;
 
 function setPodcastMessage(message, type = "") {
     const messageElement = document.getElementById("podcast-message");
@@ -134,6 +135,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
     const list = document.getElementById("downloaded-episodes");
     const refresh = document.getElementById("refresh-downloads");
     refresh.disabled = true;
+    document.getElementById("recover-download-metadata").disabled = true;
     setDownloadsMessage("Loading downloaded episodes...");
     try {
         const response = await fetch("/api/podcasts/downloads");
@@ -147,7 +149,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
             empty.textContent = "No downloaded episodes yet.";
             list.append(empty);
             setDownloadsMessage(successMessage || "Your downloaded episodes are up to date.", "success");
-            return;
+            return true;
         }
 
         downloads.forEach((episode) => {
@@ -169,11 +171,13 @@ async function loadDownloadedEpisodes(successMessage = "") {
             play.type = "button";
             play.className = "episode-play";
             play.textContent = "Play";
+            play.disabled = recoveringDownloadMetadata;
             play.dataset.downloadId = episode.download_id;
             const remove = document.createElement("button");
             remove.type = "button";
             remove.className = "download-delete";
             remove.textContent = "Delete";
+            remove.disabled = recoveringDownloadMetadata;
             remove.dataset.downloadId = episode.download_id;
             remove.dataset.episodeTitle = episode.title || "this episode";
             actions.append(play, remove);
@@ -181,6 +185,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
             list.append(card);
         });
         setDownloadsMessage(successMessage || downloads.length + " downloaded episode" + (downloads.length === 1 ? "" : "s") + " available.", "success");
+        return true;
     } catch (error) {
         renderStorageSummary(null);
         list.replaceChildren();
@@ -189,8 +194,41 @@ async function loadDownloadedEpisodes(successMessage = "") {
         failed.textContent = "Downloaded episodes could not be loaded.";
         list.append(failed);
         setDownloadsMessage(error.message || "Could not load downloaded episodes.", "error");
+        return false;
     } finally {
-        refresh.disabled = false;
+        refresh.disabled = recoveringDownloadMetadata;
+        document.getElementById("recover-download-metadata").disabled = recoveringDownloadMetadata;
+    }
+}
+
+async function recoverDownloadedEpisodeMetadata() {
+    const button = document.getElementById("recover-download-metadata");
+    if (recoveringDownloadMetadata) return;
+    recoveringDownloadMetadata = true;
+    button.disabled = true;
+    document.getElementById("refresh-downloads").disabled = true;
+    document.querySelectorAll("#downloaded-episodes .episode-play, #downloaded-episodes .download-delete")
+        .forEach((control) => { control.disabled = true; });
+    button.textContent = "Recovering...";
+    setDownloadsMessage("Checking downloaded episodes against current podcast feeds...");
+    try {
+        const response = await fetch("/api/podcasts/downloads/recover", { method: "POST" });
+        const result = await readApiResponse(response, "Could not recover episode information.");
+        const summary = "Recovered " + result.recovered + " of " + result.scanned
+            + " scanned episodes; " + result.unmatched + " remain unmatched, "
+            + result.skipped + " skipped, and " + result.feed_errors + " feed error"
+            + (result.feed_errors === 1 ? "." : "s.");
+        const refreshed = await loadDownloadedEpisodes(summary);
+        if (refreshed && result.feed_errors) setDownloadsMessage(summary, "warning");
+    } catch (error) {
+        setDownloadsMessage(error.message || "Could not recover episode information.", "error");
+    } finally {
+        recoveringDownloadMetadata = false;
+        button.disabled = false;
+        button.textContent = "Recover Episode Information";
+        document.getElementById("refresh-downloads").disabled = false;
+        document.querySelectorAll("#downloaded-episodes .episode-play, #downloaded-episodes .download-delete")
+            .forEach((control) => { control.disabled = false; });
     }
 }
 
@@ -518,6 +556,7 @@ document.getElementById("podcast-episodes").addEventListener("click", (event) =>
     }
 });
 document.getElementById("refresh-downloads").addEventListener("click", () => loadDownloadedEpisodes());
+document.getElementById("recover-download-metadata").addEventListener("click", recoverDownloadedEpisodeMetadata);
 document.getElementById("downloaded-episodes").addEventListener("click", (event) => {
     const playButton = event.target.closest(".episode-play");
     const deleteButton = event.target.closest(".download-delete");
