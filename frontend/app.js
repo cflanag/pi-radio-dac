@@ -75,12 +75,34 @@ setInterval(updateStatus, 5000);
 
 let podcastSubscriptions = [];
 let selectedPodcastSubscriptionId = "";
+let podcastEpisodesBySubscription = {};
+let podcastRefreshErrors = {};
+let podcastRefreshInProgress = false;
+let podcastEpisodeRefreshInProgress = false;
+let podcastEpisodeLoadingSubscriptionId = "";
+let podcastEpisodeLoadRequestedId = "";
 let recoveringDownloadMetadata = false;
 
 function setPodcastMessage(message, type = "") {
     const messageElement = document.getElementById("podcast-message");
     messageElement.textContent = message;
     messageElement.className = "podcast-message" + (type ? " " + type : "");
+}
+
+function updatePodcastRefreshButtons() {
+    const refreshing = podcastRefreshInProgress || podcastEpisodeRefreshInProgress;
+    document.getElementById("refresh-podcasts").disabled = refreshing || !podcastSubscriptions.length;
+    document.getElementById("refresh-episodes").disabled = refreshing || !selectedPodcastSubscriptionId;
+}
+
+function formatPodcastRefreshStatus(subscription) {
+    const error = podcastRefreshErrors[subscription.id];
+    const lastRefresh = subscription.last_successful_refresh;
+    const date = lastRefresh ? new Date(lastRefresh) : null;
+    const timestamp = date && !Number.isNaN(date.getTime())
+        ? "Last refreshed " + date.toLocaleString()
+        : "Not refreshed yet";
+    return { timestamp, error };
 }
 
 async function readApiResponse(response, fallbackMessage) {
@@ -281,13 +303,14 @@ async function loadPodcastSubscriptions(selectedId = "") {
         const response = await fetch("/api/podcasts/subscriptions");
         const data = await readApiResponse(response, "Could not load podcast subscriptions.");
         podcastSubscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+        podcastRefreshErrors = {};
         const selectedSubscription = podcastSubscriptions.find((item) => item.id === selectedId)
             || podcastSubscriptions.find((item) => item.id === selectedPodcastSubscriptionId)
             || podcastSubscriptions[0];
         selectedPodcastSubscriptionId = selectedSubscription ? selectedSubscription.id : "";
         renderPodcastSubscriptions();
 
-        refreshButton.disabled = !selectedPodcastSubscriptionId;
+        updatePodcastRefreshButtons();
         if (selectedPodcastSubscriptionId) {
             await loadPodcastEpisodes(selectedPodcastSubscriptionId);
         } else {
@@ -299,6 +322,7 @@ async function loadPodcastSubscriptions(selectedId = "") {
         renderPodcastSubscriptions("Could not load podcasts.");
         showEpisodeMessage("Podcast subscriptions could not be loaded.");
         setPodcastMessage(error.message || "Could not load podcast subscriptions.", "error");
+        updatePodcastRefreshButtons();
     }
 }
 
@@ -317,6 +341,8 @@ function renderPodcastSubscriptions(emptyMessage = "No podcasts added yet.") {
     podcastSubscriptions.forEach((subscription) => {
         const row = document.createElement("div");
         row.className = "subscription-row";
+        const details = document.createElement("div");
+        details.className = "subscription-details";
 
         const choice = document.createElement("button");
         choice.type = "button";
@@ -327,6 +353,15 @@ function renderPodcastSubscriptions(emptyMessage = "No podcasts added yet.") {
         if (subscription.id === selectedPodcastSubscriptionId) {
             choice.classList.add("is-selected");
         }
+        details.append(choice);
+
+        const status = formatPodcastRefreshStatus(subscription);
+        const statusElement = document.createElement("p");
+        statusElement.className = "subscription-status" + (status.error ? " error" : "");
+        statusElement.textContent = status.error
+            ? status.timestamp + " · Refresh failed: " + status.error
+            : status.timestamp;
+        details.append(statusElement);
 
         const remove = document.createElement("button");
         remove.type = "button";
@@ -336,7 +371,7 @@ function renderPodcastSubscriptions(emptyMessage = "No podcasts added yet.") {
         remove.dataset.subscriptionTitle = subscription.title || subscription.feed_url || "this podcast";
         remove.setAttribute("aria-label", "Remove " + (subscription.title || "podcast"));
 
-        row.append(choice, remove);
+        row.append(details, remove);
         list.append(row);
     });
 }
@@ -366,61 +401,142 @@ function formatEpisodeDate(value) {
 }
 
 async function loadPodcastEpisodes(subscriptionId) {
-    const refreshButton = document.getElementById("refresh-episodes");
-    const list = document.getElementById("podcast-episodes");
-    if (!subscriptionId) {
-        refreshButton.disabled = true;
-        showEpisodeMessage("Choose a podcast to load its episodes.");
+    if (!subscriptionId || podcastRefreshInProgress) return;
+    if (podcastEpisodeRefreshInProgress) {
+        podcastEpisodeLoadRequestedId = subscriptionId === podcastEpisodeLoadingSubscriptionId
+            ? ""
+            : subscriptionId;
+        if (subscriptionId === selectedPodcastSubscriptionId) {
+            showEpisodeMessage("Loading episodes...");
+        }
         return;
     }
-
-    refreshButton.disabled = true;
-    showEpisodeMessage("Loading episodes...");
+    podcastEpisodeRefreshInProgress = true;
+    podcastEpisodeLoadingSubscriptionId = subscriptionId;
+    updatePodcastRefreshButtons();
+    if (subscriptionId === selectedPodcastSubscriptionId) {
+        showEpisodeMessage("Loading episodes...");
+    }
     try {
         const response = await fetch(
             "/api/podcasts/subscriptions/" + encodeURIComponent(subscriptionId) + "/episodes"
         );
         const data = await readApiResponse(response, "Could not load episodes.");
         const episodes = Array.isArray(data.episodes) ? data.episodes : [];
-        list.replaceChildren();
+        podcastEpisodesBySubscription[subscriptionId] = episodes;
+        delete podcastRefreshErrors[subscriptionId];
+        const subscription = podcastSubscriptions.find((item) => item.id === subscriptionId);
+        if (subscription) renderPodcastSubscriptions();
+        if (subscriptionId === selectedPodcastSubscriptionId) {
+            renderPodcastEpisodes(subscriptionId, episodes);
+        }
+    } catch (error) {
+        if (subscriptionId === selectedPodcastSubscriptionId) {
+            showEpisodeMessage("Episodes could not be loaded.");
+            setPodcastMessage(error.message || "Could not load episodes.", "error");
+        }
+    } finally {
+        const requestedSubscriptionId = podcastEpisodeLoadRequestedId;
+        podcastEpisodeLoadRequestedId = "";
+        podcastEpisodeLoadingSubscriptionId = "";
+        podcastEpisodeRefreshInProgress = false;
+        updatePodcastRefreshButtons();
+        if (requestedSubscriptionId
+                && requestedSubscriptionId === selectedPodcastSubscriptionId
+                && requestedSubscriptionId !== subscriptionId
+                && !podcastRefreshInProgress) {
+            loadPodcastEpisodes(requestedSubscriptionId);
+        }
+    }
+}
 
-        if (!episodes.length) {
-            showEpisodeMessage("No episodes were found in this feed.");
-            return;
+function renderPodcastEpisodes(subscriptionId, episodes) {
+    const list = document.getElementById("podcast-episodes");
+    list.replaceChildren();
+    if (!episodes.length) {
+        showEpisodeMessage("No episodes were found in this feed.");
+        return;
+    }
+    episodes.forEach((episode) => {
+        const card = document.createElement("article");
+        card.className = "episode-card";
+        const details = document.createElement("div");
+        details.className = "episode-details";
+        const title = document.createElement("h3");
+        title.className = "episode-title";
+        title.textContent = episode.title || "Untitled episode";
+        const published = document.createElement("p");
+        published.className = "episode-date";
+        published.textContent = formatEpisodeDate(episode.published);
+        const playButton = document.createElement("button");
+        playButton.type = "button";
+        playButton.className = "episode-play";
+        playButton.textContent = "Play";
+        playButton.disabled = !episode.id || !episode.audio_url;
+        playButton.dataset.episodeId = episode.id || "";
+        playButton.dataset.subscriptionId = subscriptionId;
+        details.append(title, published);
+        card.append(details, playButton);
+        list.append(card);
+    });
+}
+
+async function refreshPodcastSubscriptions() {
+    if (podcastRefreshInProgress || podcastEpisodeRefreshInProgress) return;
+    const button = document.getElementById("refresh-podcasts");
+    podcastRefreshInProgress = true;
+    button.textContent = "Refreshing Podcasts...";
+    updatePodcastRefreshButtons();
+    setPodcastMessage("Checking every subscribed podcast feed...");
+    try {
+        const response = await fetch("/api/podcasts/subscriptions/refresh", { method: "POST" });
+        const data = await readApiResponse(response, "Could not refresh podcast feeds.");
+        const results = Array.isArray(data.results) ? data.results : [];
+        const errors = [];
+        results.forEach((result) => {
+            const subscription = podcastSubscriptions.find((item) => item.id === result.subscription_id);
+            if (!subscription) return;
+            subscription.last_successful_refresh = result.last_successful_refresh || null;
+            if (result.error) {
+                podcastRefreshErrors[result.subscription_id] = result.error;
+                errors.push((result.podcast_name || subscription.title || "Podcast") + ": " + result.error);
+            } else {
+                delete podcastRefreshErrors[result.subscription_id];
+                podcastEpisodesBySubscription[result.subscription_id] = Array.isArray(result.episodes)
+                    ? result.episodes
+                    : [];
+            }
+        });
+        renderPodcastSubscriptions();
+        if (selectedPodcastSubscriptionId) {
+            if (Object.prototype.hasOwnProperty.call(podcastEpisodesBySubscription, selectedPodcastSubscriptionId)) {
+                renderPodcastEpisodes(
+                    selectedPodcastSubscriptionId,
+                    podcastEpisodesBySubscription[selectedPodcastSubscriptionId]
+                );
+            } else if (podcastRefreshErrors[selectedPodcastSubscriptionId]) {
+                showEpisodeMessage("Episodes could not be refreshed. See the podcast refresh status above.");
+            }
         }
 
-        episodes.forEach((episode) => {
-            const card = document.createElement("article");
-            card.className = "episode-card";
-
-            const details = document.createElement("div");
-            details.className = "episode-details";
-
-            const title = document.createElement("h3");
-            title.className = "episode-title";
-            title.textContent = episode.title || "Untitled episode";
-
-            const published = document.createElement("p");
-            published.className = "episode-date";
-            published.textContent = formatEpisodeDate(episode.published);
-
-            const playButton = document.createElement("button");
-            playButton.type = "button";
-            playButton.className = "episode-play";
-            playButton.textContent = "Play";
-            playButton.disabled = !episode.id || !episode.audio_url;
-            playButton.dataset.episodeId = episode.id || "";
-            playButton.dataset.subscriptionId = subscriptionId;
-
-            details.append(title, published);
-            card.append(details, playButton);
-            list.append(card);
-        });
+        if (errors.length) {
+            setPodcastMessage(
+                "Refreshed " + data.refreshed + " podcast" + (data.refreshed === 1 ? "" : "s")
+                    + ". Feed errors: " + errors.join("; "),
+                "warning"
+            );
+        } else {
+            setPodcastMessage(
+                results.length ? "All " + results.length + " podcast feeds refreshed successfully." : "No podcasts to refresh.",
+                "success"
+            );
+        }
     } catch (error) {
-        showEpisodeMessage("Episodes could not be loaded.");
-        setPodcastMessage(error.message || "Could not load episodes.", "error");
+        setPodcastMessage(error.message || "Could not refresh podcast feeds.", "error");
     } finally {
-        refreshButton.disabled = !selectedPodcastSubscriptionId;
+        podcastRefreshInProgress = false;
+        button.textContent = "Refresh Podcasts";
+        updatePodcastRefreshButtons();
     }
 }
 
@@ -531,6 +647,7 @@ async function removePodcastSubscription(button) {
 }
 
 document.getElementById("podcast-form").addEventListener("submit", addPodcast);
+document.getElementById("refresh-podcasts").addEventListener("click", refreshPodcastSubscriptions);
 document.getElementById("podcast-subscriptions").addEventListener("click", (event) => {
     const removeButton = event.target.closest(".subscription-remove");
     if (removeButton) {

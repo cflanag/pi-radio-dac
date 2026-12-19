@@ -305,8 +305,26 @@ button:focus-visible {
 
 .subscription-row {
     display: flex;
-    align-items: stretch;
+    align-items: center;
     gap: 8px;
+}
+
+.subscription-details {
+    display: grid;
+    flex: 1;
+    gap: 4px;
+    min-width: 0;
+}
+
+.subscription-status {
+    margin: 0;
+    color: #9eabb5;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.subscription-status.error {
+    color: #ff9a91;
 }
 
 .subscription-choice,
@@ -443,6 +461,12 @@ button:focus-visible {
     .podcast-library {
         align-items: stretch;
         flex-direction: column;
+    }
+
+    .podcasts-header {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 10px;
     }
 
     .secondary-button {

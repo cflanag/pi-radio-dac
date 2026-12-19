@@ -31,6 +31,7 @@ MPD_HOST = os.getenv("MPD_HOST", "127.0.0.1")
 MPD_PORT = int(os.getenv("MPD_PORT", "6600"))
 SUBSCRIPTIONS_FILE = Path(__file__).resolve().parent.parent / "podcast_subscriptions.json"
 DOWNLOADS_METADATA_FILE = Path(__file__).resolve().parent.parent / "podcast_downloads.json"
+PODCAST_REFRESH_STATE_FILE = Path(__file__).resolve().parent.parent / "podcast_refresh_state.json"
 FEED_TIMEOUT_SECONDS = 8
 MAX_FEED_BYTES = 2 * 1024 * 1024
 EPISODE_DOWNLOAD_TIMEOUT_SECONDS = 30
@@ -40,6 +41,7 @@ LOW_DISK_SPACE_MIN_BYTES = 1024 ** 3
 PODCAST_MUSIC_DIR = Path("/var/lib/mpd/music/podcasts")
 subscriptions_lock = threading.Lock()
 downloads_lock = threading.Lock()
+podcast_refresh_state_lock = threading.Lock()
 
 
 class InvalidFeedURL(ValueError):
@@ -209,6 +211,25 @@ def save_subscriptions(subscriptions):
     os.replace(temp_path, SUBSCRIPTIONS_FILE)
 
 
+def load_podcast_refresh_state():
+    try:
+        with PODCAST_REFRESH_STATE_FILE.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+        if not isinstance(data, dict):
+            raise ValueError("Podcast refresh state must be an object")
+        return data
+    except FileNotFoundError:
+        return {}
+
+
+def save_podcast_refresh_state(state):
+    PODCAST_REFRESH_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=PODCAST_REFRESH_STATE_FILE.parent, delete=False) as file:
+        json.dump(state, file, ensure_ascii=False, indent=2)
+        temp_path = Path(file.name)
+    os.replace(temp_path, PODCAST_REFRESH_STATE_FILE)
+
+
 def load_download_metadata():
     try:
         with DOWNLOADS_METADATA_FILE.open("r", encoding="utf-8") as file:
@@ -355,6 +376,29 @@ def episode_from_entry(entry):
     }
 
 
+def unique_episodes_from_entries(entries):
+    episodes = []
+    seen_ids = set()
+    for entry in entries:
+        if not isinstance(entry, dict) and not hasattr(entry, "get"):
+            continue
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        identifiers = {
+            identifier for identifier in (entry.get("id"), entry.get("guid"))
+            if isinstance(identifier, str) and identifier
+        }
+        if identifiers and identifiers.intersection(seen_ids):
+            continue
+        episode = episode_from_entry(entry)
+        if not episode.get("id"):
+            continue
+        seen_ids.update(identifiers)
+        episodes.append(episode)
+    return episodes
+
+
 def get_subscription(subscription_id):
     with subscriptions_lock:
         subscriptions = load_subscriptions()
@@ -469,6 +513,11 @@ def podcast_subscriptions():
         try:
             with subscriptions_lock:
                 subscriptions = load_subscriptions()
+            with podcast_refresh_state_lock:
+                refresh_state = load_podcast_refresh_state()
+            for subscription in subscriptions:
+                if isinstance(subscription, dict):
+                    subscription["last_successful_refresh"] = refresh_state.get(subscription.get("id"))
             return jsonify({"subscriptions": subscriptions})
         except (OSError, ValueError, json.JSONDecodeError) as error:
             return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
@@ -521,6 +570,57 @@ def remove_podcast_subscription(subscription_id):
         return jsonify({"error": "Could not remove podcast subscription: " + str(error)}), 500
 
     return jsonify({"success": True, "subscription_id": subscription_id})
+
+
+@app.route("/api/podcasts/subscriptions/refresh", methods=["POST"])
+def refresh_podcast_subscriptions():
+    try:
+        with subscriptions_lock:
+            subscriptions = load_subscriptions()
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+
+    results = []
+    successful_timestamps = {}
+    for subscription in subscriptions:
+        if not isinstance(subscription, dict):
+            continue
+        subscription_id = subscription.get("id")
+        podcast_name = subscription.get("title") or subscription.get("feed_url") or "Unknown podcast"
+        result = {
+            "subscription_id": subscription_id,
+            "podcast_name": podcast_name,
+            "episodes": [],
+            "last_successful_refresh": None,
+            "error": None,
+        }
+        try:
+            parsed_feed = fetch_feed(subscription.get("feed_url"))
+            result["episodes"] = unique_episodes_from_entries(parsed_feed.entries)
+            timestamp = datetime.now(timezone.utc).isoformat()
+            successful_timestamps[subscription_id] = timestamp
+            result["last_successful_refresh"] = timestamp
+        except Exception as error:
+            result["error"] = str(error) or "Could not retrieve this podcast feed"
+        results.append(result)
+
+    try:
+        with podcast_refresh_state_lock:
+            refresh_state = load_podcast_refresh_state()
+            refresh_state.update(successful_timestamps)
+            if successful_timestamps:
+                save_podcast_refresh_state(refresh_state)
+            for result in results:
+                if result["last_successful_refresh"] is None:
+                    result["last_successful_refresh"] = refresh_state.get(result["subscription_id"])
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return jsonify({"error": "Could not save podcast refresh times: " + str(error)}), 500
+
+    return jsonify({
+        "results": results,
+        "refreshed": len(successful_timestamps),
+        "feed_errors": sum(1 for result in results if result["error"]),
+    })
 
 
 @app.route("/api/podcasts/subscriptions/<subscription_id>/episodes", methods=["GET"])
