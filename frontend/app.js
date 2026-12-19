@@ -24,29 +24,39 @@ function renderNowPlaying(data) {
             ? current.artist + (current.title ? " — " + current.title : "")
             : (data.status.state || "Player ready"));
 
-    renderArtwork(podcastDetails);
+    const stationArtwork = podcastDetails
+        ? ""
+        : STATION_ARTWORK_BY_STREAM[current.file] || "";
+    renderArtwork(podcastDetails, stationArtwork, current.file);
 }
 
-function renderArtwork(podcast) {
+function renderArtwork(podcast, stationArtwork = "", streamUri = "") {
     const container = document.getElementById("artwork");
     const image = document.getElementById("artwork-image");
     if (!container || !image) return;
 
-    if (!podcast || !podcast.subscription_id) {
-        currentArtworkKey = "no-podcast-artwork";
-        image.hidden = true;
-        container.classList.remove("is-showing-image");
-        return;
+    let artworkKey = "no-artwork";
+    let artworkSource = "";
+    if (podcast && podcast.subscription_id) {
+        const artworkUrl = podcast.artwork_url || "";
+        artworkKey = "podcast:" + podcast.subscription_id + "|" + artworkUrl;
+        if (artworkUrl) {
+            artworkSource = "/api/podcasts/subscriptions/"
+                + encodeURIComponent(podcast.subscription_id)
+                + "/artwork?v=" + artworkVersion(artworkUrl);
+        }
+    } else if (!podcast && stationArtwork) {
+        artworkKey = "station:" + streamUri + "|" + stationArtwork;
+        artworkSource = stationArtwork;
     }
 
-    const artworkUrl = podcast.artwork_url || "";
-    const artworkKey = podcast.subscription_id + "|" + artworkUrl;
     if (artworkKey === currentArtworkKey) return;
     currentArtworkKey = artworkKey;
-
     image.hidden = true;
     container.classList.remove("is-showing-image");
-    if (!artworkUrl) return;
+    if (!artworkSource) {
+        return;
+    }
 
     if (image.dataset.artworkKey === artworkKey) {
         if (image.dataset.artworkFailed === "true") return;
@@ -70,9 +80,7 @@ function renderArtwork(podcast) {
         image.hidden = true;
         container.classList.remove("is-showing-image");
     };
-    image.src = "/api/podcasts/subscriptions/"
-        + encodeURIComponent(podcast.subscription_id)
-        + "/artwork?v=" + artworkVersion(artworkUrl);
+    image.src = artworkSource;
 }
 
 function artworkVersion(url) {
