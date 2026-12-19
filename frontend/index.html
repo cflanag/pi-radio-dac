@@ -13,7 +13,10 @@
             <div class="brand">PIRADIO <span>DAC</span></div>
             <div class="subtitle">INTERNET RADIO</div>
 
-            <div class="artwork">♫</div>
+            <div class="artwork" id="artwork" aria-label="Now playing artwork">
+                <div class="artwork-fallback" id="artwork-fallback" aria-hidden="true">♫</div>
+                <img id="artwork-image" alt="" hidden>
+            </div>
 
             <h1 id="station">Connecting...</h1>
             <p id="track">Waiting for player information</p>

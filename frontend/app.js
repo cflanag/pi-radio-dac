@@ -1,3 +1,89 @@
+let downloadedEpisodesByPath = Object.create(null);
+let latestStatusData = null;
+let currentArtworkKey = "";
+
+function renderNowPlaying(data) {
+    if (!data || !data.current || !data.status) return;
+    const current = data.current;
+    const podcast = downloadedEpisodesByPath[current.file];
+    const subscription = podcast && podcast.subscription_id
+        ? podcastSubscriptions.find((item) => item.id === podcast.subscription_id)
+        : null;
+    const podcastDetails = podcast ? {
+        ...podcast,
+        podcast_name: podcast.podcast_name || (subscription && subscription.title),
+        artwork_url: subscription ? subscription.artwork_url : ""
+    } : null;
+
+    document.getElementById("station").textContent = podcastDetails
+        ? (podcastDetails.podcast_name || current.name || "Podcast")
+        : (current.name || current.title || current.file || "PiRadio DAC");
+    document.getElementById("track").textContent = podcastDetails
+        ? (podcastDetails.title || current.title || "Unknown episode")
+        : (current.artist
+            ? current.artist + (current.title ? " — " + current.title : "")
+            : (data.status.state || "Player ready"));
+
+    renderArtwork(podcastDetails);
+}
+
+function renderArtwork(podcast) {
+    const container = document.getElementById("artwork");
+    const image = document.getElementById("artwork-image");
+    if (!container || !image) return;
+
+    if (!podcast || !podcast.subscription_id) {
+        currentArtworkKey = "no-podcast-artwork";
+        image.hidden = true;
+        container.classList.remove("is-showing-image");
+        return;
+    }
+
+    const artworkUrl = podcast.artwork_url || "";
+    const artworkKey = podcast.subscription_id + "|" + artworkUrl;
+    if (artworkKey === currentArtworkKey) return;
+    currentArtworkKey = artworkKey;
+
+    image.hidden = true;
+    container.classList.remove("is-showing-image");
+    if (!artworkUrl) return;
+
+    if (image.dataset.artworkKey === artworkKey) {
+        if (image.dataset.artworkFailed === "true") return;
+        if (image.complete && image.naturalWidth > 0) {
+            image.hidden = false;
+            container.classList.add("is-showing-image");
+        }
+        return;
+    }
+
+    image.dataset.artworkKey = artworkKey;
+    image.dataset.artworkFailed = "false";
+    image.onload = () => {
+        if (currentArtworkKey !== artworkKey) return;
+        image.hidden = false;
+        container.classList.add("is-showing-image");
+    };
+    image.onerror = () => {
+        if (currentArtworkKey !== artworkKey) return;
+        image.dataset.artworkFailed = "true";
+        image.hidden = true;
+        container.classList.remove("is-showing-image");
+    };
+    image.src = "/api/podcasts/subscriptions/"
+        + encodeURIComponent(podcast.subscription_id)
+        + "/artwork?v=" + artworkVersion(artworkUrl);
+}
+
+function artworkVersion(url) {
+    let hash = 2166136261;
+    for (let index = 0; index < url.length; index += 1) {
+        hash ^= url.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(36);
+}
+
 async function control(action) {
     try {
         const response = await fetch(`/api/control/${action}`, {
@@ -47,17 +133,12 @@ async function updateStatus() {
         const data = await response.json();
         const status = data.status;
         const current = data.current;
+        latestStatusData = { status, current };
 
         document.getElementById("connection").textContent =
             "Connected to PiRadio";
 
-        document.getElementById("station").textContent =
-            current.name || current.title || current.file || "PiRadio DAC";
-
-        document.getElementById("track").textContent =
-            current.artist
-                ? current.artist + (current.title ? " — " + current.title : "")
-                : (status.state || "Player ready");
+        renderNowPlaying(latestStatusData);
 
         const volume = status.volume;
         if (volume !== undefined && volume !== null) {
@@ -82,6 +163,34 @@ let podcastEpisodeRefreshInProgress = false;
 let podcastEpisodeLoadingSubscriptionId = "";
 let podcastEpisodeLoadRequestedId = "";
 let recoveringDownloadMetadata = false;
+
+function updateDownloadedEpisodeIndex(downloads) {
+    downloadedEpisodesByPath = Object.create(null);
+    downloads.forEach((episode) => {
+        if (episode.relative_path) {
+            downloadedEpisodesByPath[episode.relative_path] = episode;
+        }
+    });
+    renderNowPlaying(latestStatusData);
+}
+
+async function syncPodcastArtworkMetadata() {
+    try {
+        const response = await fetch("/api/podcasts/subscriptions");
+        const data = await readApiResponse(response, "Could not refresh podcast artwork metadata.");
+        const currentById = new Map((data.subscriptions || []).map((item) => [item.id, item]));
+        podcastSubscriptions.forEach((subscription) => {
+            const updated = currentById.get(subscription.id);
+            if (updated) {
+                subscription.artwork_url = updated.artwork_url || "";
+                subscription.title = updated.title || subscription.title;
+            }
+        });
+        renderNowPlaying(latestStatusData);
+    } catch (error) {
+        // A metadata refresh must not interrupt the existing podcast refresh flow.
+    }
+}
 
 function setPodcastMessage(message, type = "") {
     const messageElement = document.getElementById("podcast-message");
@@ -164,6 +273,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
         const data = await readApiResponse(response, "Could not load downloaded episodes.");
         renderStorageSummary(data.storage);
         const downloads = Array.isArray(data.downloads) ? data.downloads : [];
+        updateDownloadedEpisodeIndex(downloads);
         list.replaceChildren();
         if (!downloads.length) {
             const empty = document.createElement("p");
@@ -215,6 +325,7 @@ async function loadDownloadedEpisodes(successMessage = "") {
         failed.className = "empty-state";
         failed.textContent = "Downloaded episodes could not be loaded.";
         list.append(failed);
+        updateDownloadedEpisodeIndex([]);
         setDownloadsMessage(error.message || "Could not load downloaded episodes.", "error");
         return false;
     } finally {
@@ -303,6 +414,7 @@ async function loadPodcastSubscriptions(selectedId = "") {
         const response = await fetch("/api/podcasts/subscriptions");
         const data = await readApiResponse(response, "Could not load podcast subscriptions.");
         podcastSubscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+        renderNowPlaying(latestStatusData);
         podcastRefreshErrors = {};
         const selectedSubscription = podcastSubscriptions.find((item) => item.id === selectedId)
             || podcastSubscriptions.find((item) => item.id === selectedPodcastSubscriptionId)
@@ -319,6 +431,7 @@ async function loadPodcastSubscriptions(selectedId = "") {
     } catch (error) {
         podcastSubscriptions = [];
         selectedPodcastSubscriptionId = "";
+        renderNowPlaying(latestStatusData);
         renderPodcastSubscriptions("Could not load podcasts.");
         showEpisodeMessage("Podcast subscriptions could not be loaded.");
         setPodcastMessage(error.message || "Could not load podcast subscriptions.", "error");
@@ -507,6 +620,7 @@ async function refreshPodcastSubscriptions() {
                     : [];
             }
         });
+        await syncPodcastArtworkMetadata();
         renderPodcastSubscriptions();
         if (selectedPodcastSubscriptionId) {
             if (Object.prototype.hasOwnProperty.call(podcastEpisodesBySubscription, selectedPodcastSubscriptionId)) {
@@ -626,6 +740,7 @@ async function removePodcastSubscription(button) {
         await readApiResponse(response, "Could not remove this podcast.");
 
         podcastSubscriptions = podcastSubscriptions.filter((item) => item.id !== subscriptionId);
+        renderNowPlaying(latestStatusData);
         const removedSelectedSubscription = selectedPodcastSubscriptionId === subscriptionId;
         if (removedSelectedSubscription) {
             selectedPodcastSubscriptionId = podcastSubscriptions.length ? podcastSubscriptions[0].id : "";

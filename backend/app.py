@@ -1,5 +1,5 @@
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 from mpd import MPDClient
 import feedparser
 from hashlib import sha256
@@ -15,7 +15,7 @@ import tempfile
 import threading
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
@@ -34,6 +34,8 @@ DOWNLOADS_METADATA_FILE = Path(__file__).resolve().parent.parent / "podcast_down
 PODCAST_REFRESH_STATE_FILE = Path(__file__).resolve().parent.parent / "podcast_refresh_state.json"
 FEED_TIMEOUT_SECONDS = 8
 MAX_FEED_BYTES = 2 * 1024 * 1024
+MAX_ARTWORK_BYTES = 8 * 1024 * 1024
+ARTWORK_TIMEOUT_SECONDS = 8
 EPISODE_DOWNLOAD_TIMEOUT_SECONDS = 30
 MAX_EPISODE_BYTES = 500 * 1024 * 1024
 EPISODE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
@@ -105,6 +107,7 @@ def fetch_feed(url):
             body = response.read(MAX_FEED_BYTES + 1)
             if len(body) > MAX_FEED_BYTES:
                 raise FeedFetchError("Feed exceeds the 2 MiB response limit")
+            effective_url = response.geturl()
     except FeedFetchError:
         raise
     except (HTTPError, URLError, TimeoutError, OSError) as error:
@@ -113,7 +116,101 @@ def fetch_feed(url):
     parsed = feedparser.parse(body)
     if not parsed.version:
         raise FeedFetchError("The response is not a valid RSS or Atom feed")
+    parsed["href"] = effective_url
     return parsed
+
+
+def podcast_artwork_url(parsed_feed, feed_url=None):
+    """Return a public feed-level artwork URL, if the feed provides one."""
+    feed = parsed_feed.get("feed", {}) if hasattr(parsed_feed, "get") else getattr(parsed_feed, "feed", {})
+    if not hasattr(feed, "get"):
+        return None
+    effective_feed_url = (
+        parsed_feed.get("href") if hasattr(parsed_feed, "get") else getattr(parsed_feed, "href", None)
+    ) or feed_url
+    candidates = []
+    for key in ("itunes_image", "image", "logo", "icon"):
+        image = feed.get(key)
+        if isinstance(image, str):
+            candidates.append(image)
+        elif hasattr(image, "get"):
+            candidates.append(image.get("href") or image.get("url"))
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            resolved_url = urljoin(effective_feed_url, candidate) if effective_feed_url else candidate
+            return validate_feed_url(resolved_url)
+        except InvalidFeedURL:
+            continue
+    return None
+
+
+def update_subscription_artwork(subscription_id, feed_url, artwork_url):
+    """Persist discovered artwork without changing legacy subscription fields."""
+    if not artwork_url:
+        return
+    with subscriptions_lock:
+        subscriptions = load_subscriptions()
+        changed = False
+        for subscription in subscriptions:
+            if (isinstance(subscription, dict)
+                    and subscription.get("id") == subscription_id
+                    and subscription.get("feed_url") == feed_url
+                    and subscription.get("artwork_url") != artwork_url):
+                subscription["artwork_url"] = artwork_url
+                changed = True
+                break
+        if changed:
+            save_subscriptions(subscriptions)
+
+
+def fetch_artwork(url):
+    """Fetch a bounded image response, revalidating the URL and every redirect."""
+    safe_url = validate_feed_url(url)
+    opener = build_opener(SafeRedirectHandler())
+    artwork_request = Request(safe_url, headers={"User-Agent": "PiRadio-DAC/1.0", "Accept": "image/*"})
+    try:
+        with opener.open(artwork_request, timeout=ARTWORK_TIMEOUT_SECONDS) as response:
+            content_type = response.headers.get_content_type().lower()
+            if content_type not in {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}:
+                raise FeedFetchError("Artwork response is not a supported image")
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    declared_length = int(content_length)
+                except ValueError:
+                    declared_length = None
+                if declared_length is not None and declared_length > MAX_ARTWORK_BYTES:
+                    raise FeedFetchError("Artwork exceeds the 8 MiB response limit")
+            body = response.read(MAX_ARTWORK_BYTES + 1)
+            if len(body) > MAX_ARTWORK_BYTES:
+                raise FeedFetchError("Artwork exceeds the 8 MiB response limit")
+            if not body:
+                raise FeedFetchError("Artwork response is empty")
+            if not image_bytes_match_type(body, content_type):
+                raise FeedFetchError("Artwork bytes do not match the declared image type")
+            return body, content_type
+    except FeedFetchError:
+        raise
+    except (HTTPError, URLError, HTTPException, TimeoutError, OSError) as error:
+        raise FeedFetchError("Could not retrieve artwork: " + str(error))
+
+
+def image_bytes_match_type(body, content_type):
+    """Reject image responses whose initial bytes do not match their MIME type."""
+    if content_type == "image/jpeg":
+        return body.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return body.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/gif":
+        return body.startswith((b"GIF87a", b"GIF89a"))
+    if content_type == "image/webp":
+        return len(body) >= 12 and body[:4] == b"RIFF" and body[8:12] == b"WEBP"
+    if content_type == "image/avif":
+        return len(body) >= 12 and body[4:8] == b"ftyp" and body[8:12] in {b"avif", b"avis"}
+    return False
 
 
 def download_episode(audio_url, subscription_id, episode_id):
@@ -539,6 +636,9 @@ def podcast_subscriptions():
         "title": parsed_feed.feed.get("title") or safe_url,
         "feed_url": safe_url,
     }
+    artwork_url = podcast_artwork_url(parsed_feed, safe_url)
+    if artwork_url:
+        subscription["artwork_url"] = artwork_url
     try:
         with subscriptions_lock:
             subscriptions = load_subscriptions()
@@ -597,6 +697,13 @@ def refresh_podcast_subscriptions():
         try:
             parsed_feed = fetch_feed(subscription.get("feed_url"))
             result["episodes"] = unique_episodes_from_entries(parsed_feed.entries)
+            artwork_url = podcast_artwork_url(parsed_feed, subscription.get("feed_url"))
+            if artwork_url:
+                try:
+                    update_subscription_artwork(subscription_id, subscription.get("feed_url"), artwork_url)
+                except (OSError, ValueError, json.JSONDecodeError):
+                    # Artwork persistence must not turn a successful feed refresh into a failure.
+                    pass
             timestamp = datetime.now(timezone.utc).isoformat()
             successful_timestamps[subscription_id] = timestamp
             result["last_successful_refresh"] = timestamp
@@ -621,6 +728,36 @@ def refresh_podcast_subscriptions():
         "refreshed": len(successful_timestamps),
         "feed_errors": sum(1 for result in results if result["error"]),
     })
+
+
+@app.route("/api/podcasts/subscriptions/<subscription_id>/artwork")
+def podcast_subscription_artwork(subscription_id):
+    try:
+        uuid.UUID(subscription_id)
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "Invalid podcast subscription ID"}), 400
+
+    try:
+        subscription = get_subscription(subscription_id)
+    except (OSError, ValueError, AttributeError) as error:
+        return jsonify({"error": "Could not read subscriptions: " + str(error)}), 500
+    if not subscription:
+        return jsonify({"error": "Podcast subscription not found"}), 404
+
+    artwork_url = subscription.get("artwork_url")
+    if not artwork_url:
+        return jsonify({"error": "Podcast artwork is unavailable"}), 404
+    try:
+        image_data, content_type = fetch_artwork(artwork_url)
+    except InvalidFeedURL:
+        return jsonify({"error": "Podcast artwork is unavailable"}), 404
+    except FeedFetchError as error:
+        return jsonify({"error": str(error)}), 502
+    return Response(
+        image_data,
+        content_type=content_type,
+        headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.route("/api/podcasts/subscriptions/<subscription_id>/episodes", methods=["GET"])
