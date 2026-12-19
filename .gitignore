@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 podcast_subscriptions.json
 podcast_downloads.json
+podcast_refresh_state.json
