@@ -45,7 +45,8 @@ body {
 .station-navigation { grid-area: stations; padding: 20px 16px; border: 1px solid var(--border); border-radius: 18px; background: var(--panel-raised); }
 .station-navigation h2, .section-eyebrow { margin: 0; color: var(--muted); font-size: 13px; font-weight: 700; letter-spacing: 2.5px; }
 .station-list { display: grid; gap: 14px; margin-top: 20px; }
-.station-card { display: grid; justify-items: center; gap: 10px; min-width: 0; min-height: 122px; padding: 13px 10px; border: 1px solid #34434b; border-radius: 16px; background: linear-gradient(145deg, #202b31, #182126); color: #e8f1f2; font-size: 15px; font-weight: 700; letter-spacing: 1.2px; }
+.station-card { display: grid; justify-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 122px; padding: 13px 10px; border: 1px solid #34434b; border-radius: 16px; background: linear-gradient(145deg, #202b31, #182126); color: #e8f1f2; font: inherit; font-size: 15px; font-weight: 700; letter-spacing: 1.2px; text-align: center; cursor: pointer; }
+.station-card[aria-pressed="true"] { border-color: var(--teal); background: linear-gradient(145deg, #183a37, #172b2c); box-shadow: 0 0 0 1px #35c5b044 inset; }
 .station-card img { display: block; width: min(100%, 120px); height: 82px; object-fit: contain; border-radius: 8px; }
 .station-card:last-child img { object-fit: cover; }
 

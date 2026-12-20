@@ -14,20 +14,54 @@ function renderNowPlaying(data) {
         podcast_name: podcast.podcast_name || (subscription && subscription.title),
         artwork_url: subscription ? subscription.artwork_url : ""
     } : null;
+    const stationDetails = !podcastDetails ? data.station : null;
 
     document.getElementById("station").textContent = podcastDetails
         ? (podcastDetails.podcast_name || current.name || "Podcast")
-        : (current.name || current.title || current.file || "PiRadio DAC");
+        : (stationDetails && stationDetails.name
+            ? stationDetails.name
+            : (current.name || current.title || current.file || "PiRadio DAC"));
     document.getElementById("track").textContent = podcastDetails
         ? (podcastDetails.title || current.title || "Unknown episode")
-        : (current.artist
-            ? current.artist + (current.title ? " — " + current.title : "")
-            : (data.status.state || "Player ready"));
+        : (current.artist && current.title
+            ? current.artist + " — " + current.title
+            : (current.title || current.artist || data.status.state || "Player ready"));
+
+    renderStationSelection(stationDetails && stationDetails.id ? stationDetails.id : "");
 
     const stationArtwork = podcastDetails
         ? ""
         : STATION_ARTWORK_BY_STREAM[current.file] || "";
     renderArtwork(podcastDetails, stationArtwork, current.file);
+}
+
+function renderStationSelection(stationId) {
+    document.querySelectorAll(".station-card[data-station-id]").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.stationId === stationId));
+    });
+}
+
+async function selectStation(button) {
+    const stationId = button.dataset.stationId;
+    if (!stationId) return;
+    const buttons = document.querySelectorAll(".station-card[data-station-id]");
+    buttons.forEach((item) => { item.disabled = true; });
+    document.getElementById("connection").textContent = "Starting "
+        + button.textContent.trim() + "...";
+    try {
+        const response = await fetch(
+            "/api/stations/" + encodeURIComponent(stationId) + "/play",
+            { method: "POST" }
+        );
+        const result = await readApiResponse(response, "Could not start this station.");
+        if (result.station) renderStationSelection(result.station.id);
+        await updateStatus();
+    } catch (error) {
+        document.getElementById("connection").textContent =
+            error.message || "Could not start this station.";
+    } finally {
+        buttons.forEach((item) => { item.disabled = false; });
+    }
 }
 
 function renderArtwork(podcast, stationArtwork = "", streamUri = "") {
@@ -141,7 +175,7 @@ async function updateStatus() {
         const data = await response.json();
         const status = data.status;
         const current = data.current;
-        latestStatusData = { status, current };
+        latestStatusData = { status, current, station: data.station || null };
 
         document.getElementById("connection").textContent =
             "Connected to PiRadio";
@@ -770,6 +804,10 @@ async function removePodcastSubscription(button) {
 }
 
 document.getElementById("podcast-form").addEventListener("submit", addPodcast);
+document.querySelector(".station-list").addEventListener("click", (event) => {
+    const button = event.target.closest(".station-card[data-station-id]");
+    if (button && !button.disabled) selectStation(button);
+});
 document.getElementById("refresh-podcasts").addEventListener("click", refreshPodcastSubscriptions);
 document.getElementById("podcast-subscriptions").addEventListener("click", (event) => {
     const removeButton = event.target.closest(".subscription-remove");

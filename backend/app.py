@@ -2,6 +2,8 @@
 from flask import Flask, Response, jsonify, request, send_from_directory
 from mpd import MPDClient
 import feedparser
+from contextlib import contextmanager
+import fcntl
 from hashlib import sha256
 from datetime import datetime, timezone
 import ipaddress
@@ -41,9 +43,45 @@ MAX_EPISODE_BYTES = 500 * 1024 * 1024
 EPISODE_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 LOW_DISK_SPACE_MIN_BYTES = 1024 ** 3
 PODCAST_MUSIC_DIR = Path("/var/lib/mpd/music/podcasts")
+MPD_QUEUE_LOCK_FILE = Path(os.getenv(
+    "MPD_QUEUE_LOCK_FILE",
+    str(Path(__file__).resolve().parent.parent / ".mpd-queue.lock"),
+))
+RADIO_STATIONS = {
+    "fip": {
+        "name": "FIP",
+        "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
+    },
+    "wwoz": {
+        "name": "WWOZ",
+        "stream_url": "https://wwoz-sc.streamguys1.com/wwoz-hi.mp3",
+    },
+}
 subscriptions_lock = threading.Lock()
 downloads_lock = threading.Lock()
 podcast_refresh_state_lock = threading.Lock()
+
+
+@contextmanager
+def mpd_queue_lock():
+    """Serialize MPD queue operations across threads and Gunicorn workers."""
+    MPD_QUEUE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(MPD_QUEUE_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
+def station_for_stream(stream_uri):
+    for station_id, station in RADIO_STATIONS.items():
+        if station["stream_url"] == stream_uri:
+            return {"id": station_id, "name": station["name"]}
+    return None
 
 
 class InvalidFeedURL(ValueError):
@@ -535,11 +573,14 @@ def index():
 def status():
     client = None
     try:
-        client = get_mpd()
-        return jsonify({
-            "status": client.status(),
-            "current": client.currentsong()
-        })
+        with mpd_queue_lock():
+            client = get_mpd()
+            current = client.currentsong()
+            return jsonify({
+                "status": client.status(),
+                "current": current,
+                "station": station_for_stream(current.get("file")),
+            })
     except Exception as error:
         return jsonify({"error": str(error)}), 503
     finally:
@@ -555,24 +596,53 @@ def status():
 def control(action):
     client = None
     try:
-        client = get_mpd()
-
-        if action == "play":
-            client.play()
-        elif action == "pause":
-            client.pause(1)
-        elif action == "stop":
-            client.stop()
-        elif action == "next":
-            client.next()
-        elif action == "previous":
-            client.previous()
-        else:
+        if action not in {"play", "pause", "stop", "next", "previous"}:
             return jsonify({"error": "Unknown action"}), 400
+
+        with mpd_queue_lock():
+            client = get_mpd()
+            if action == "play":
+                client.play()
+            elif action == "pause":
+                client.pause(1)
+            elif action == "stop":
+                client.stop()
+            elif action == "next":
+                client.next()
+            else:
+                client.previous()
 
         return jsonify({"success": True})
     except Exception as error:
         return jsonify({"error": str(error)}), 503
+    finally:
+        if client:
+            try:
+                client.close()
+                client.disconnect()
+            except Exception:
+                pass
+
+
+@app.route("/api/stations/<station_id>/play", methods=["POST"])
+def play_station(station_id):
+    station = RADIO_STATIONS.get(station_id)
+    if station is None:
+        return jsonify({"error": "Unknown station"}), 404
+
+    client = None
+    try:
+        with mpd_queue_lock():
+            client = get_mpd()
+            client.clear()
+            song_id = client.addid(station["stream_url"])
+            client.playid(song_id)
+        return jsonify({
+            "success": True,
+            "station": {"id": station_id, "name": station["name"]},
+        })
+    except Exception as error:
+        return jsonify({"error": "Could not start station: " + str(error)}), 502
     finally:
         if client:
             try:
@@ -854,10 +924,11 @@ def play_podcast_episode(subscription_id):
     client = None
     song_id = None
     try:
-        client = get_mpd()
-        ensure_podcast_episode_indexed(client, playback_path, was_downloaded)
-        song_id = client.addid(playback_path)
-        client.playid(song_id)
+        with mpd_queue_lock():
+            client = get_mpd()
+            ensure_podcast_episode_indexed(client, playback_path, was_downloaded)
+            song_id = client.addid(playback_path)
+            client.playid(song_id)
         return jsonify({
             "success": True,
             "episode": episode,
@@ -867,7 +938,8 @@ def play_podcast_episode(subscription_id):
     except Exception as error:
         if client and song_id is not None:
             try:
-                client.deleteid(song_id)
+                with mpd_queue_lock():
+                    client.deleteid(song_id)
             except Exception:
                 pass
         return jsonify({"error": "MPD could not index or play this podcast episode: " + str(error)}), 502
@@ -1081,15 +1153,17 @@ def play_downloaded_episode(download_id):
     client = None
     song_id = None
     try:
-        client = get_mpd()
-        ensure_podcast_episode_indexed(client, item["relative_path"], False)
-        song_id = client.addid(item["relative_path"])
-        client.playid(song_id)
+        with mpd_queue_lock():
+            client = get_mpd()
+            ensure_podcast_episode_indexed(client, item["relative_path"], False)
+            song_id = client.addid(item["relative_path"])
+            client.playid(song_id)
         return jsonify({"success": True, "download_id": download_id, "mpd_song_id": song_id})
     except Exception as error:
         if client and song_id is not None:
             try:
-                client.deleteid(song_id)
+                with mpd_queue_lock():
+                    client.deleteid(song_id)
             except Exception:
                 pass
         return jsonify({"error": "MPD could not play this downloaded episode: " + str(error)}), 502
@@ -1126,23 +1200,24 @@ def delete_downloaded_episode(download_id):
                 pass
 
     try:
-        client = get_mpd()
-        current = client.currentsong()
-        if current.get("file") == item["relative_path"]:
-            client.stop()
-        for queued in client.playlistinfo():
-            if queued.get("file") == item["relative_path"] and queued.get("id"):
-                client.deleteid(queued["id"])
-        with downloads_lock:
-            metadata = load_download_metadata()
-            path.unlink()
-            file_deleted = True
-            metadata.pop(download_id, None)
-            try:
-                save_download_metadata(metadata)
-                metadata_deleted = True
-            except Exception as error:
-                metadata_error = str(error)
+        with mpd_queue_lock():
+            client = get_mpd()
+            current = client.currentsong()
+            if current.get("file") == item["relative_path"]:
+                client.stop()
+            for queued in client.playlistinfo():
+                if queued.get("file") == item["relative_path"] and queued.get("id"):
+                    client.deleteid(queued["id"])
+            with downloads_lock:
+                metadata = load_download_metadata()
+                path.unlink()
+                file_deleted = True
+                metadata.pop(download_id, None)
+                try:
+                    save_download_metadata(metadata)
+                    metadata_deleted = True
+                except Exception as error:
+                    metadata_error = str(error)
     except FileNotFoundError:
         if not file_deleted:
             close_client()
