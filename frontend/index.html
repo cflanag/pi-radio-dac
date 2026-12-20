@@ -10,34 +10,58 @@
 <body>
     <main class="app-shell">
         <section class="player" aria-label="Internet radio player">
-            <div class="brand">PIRADIO <span>DAC</span></div>
-            <div class="subtitle">INTERNET RADIO</div>
+            <header class="player-brand">
+                <div class="brand">PIRADIO <span>DAC</span></div>
+                <div class="subtitle">INTERNET RADIO</div>
+            </header>
 
-            <div class="artwork" id="artwork" aria-label="Now playing artwork">
-                <div class="artwork-fallback" id="artwork-fallback" aria-hidden="true">♫</div>
-                <img id="artwork-image" alt="" hidden>
-            </div>
+            <aside class="station-navigation" aria-label="Known stations">
+                <h2>STATIONS</h2>
+                <div class="station-list">
+                    <div class="station-card" aria-label="FIP station">
+                        <img src="/images/fip-logo-2021.svg" alt="FIP">
+                        <span>FIP</span>
+                    </div>
+                    <div class="station-card" aria-label="WWOZ station">
+                        <img src="/images/wwoz-90.7.jpg" alt="WWOZ 90.7 FM">
+                        <span>WWOZ</span>
+                    </div>
+                </div>
+            </aside>
 
-            <h1 id="station">Connecting...</h1>
-            <p id="track">Waiting for player information</p>
+            <section class="now-playing" aria-labelledby="now-playing-heading">
+                <div class="section-eyebrow" id="now-playing-heading">NOW PLAYING</div>
+                <div class="artwork" id="artwork" aria-label="Now playing artwork">
+                    <div class="artwork-fallback" id="artwork-fallback" aria-hidden="true">♫</div>
+                    <img id="artwork-image" alt="" hidden>
+                </div>
+                <h1 id="station">Connecting...</h1>
+                <p id="track">Waiting for player information</p>
+            </section>
 
-            <div class="controls">
-                <button onclick="control('previous')">|◀</button>
-                <button class="main-button" onclick="control('play')">▶</button>
-                <button class="main-button" onclick="control('pause')">Ⅱ</button>
-                <button onclick="control('stop')">■</button>
-                <button onclick="control('next')">▶|</button>
-            </div>
+            <section class="player-controls" aria-label="Playback controls">
+                <div class="controls">
+                    <button aria-label="Previous track" onclick="control('previous')">|◀</button>
+                    <button class="main-button" aria-label="Play" onclick="control('play')">▶</button>
+                    <button class="main-button" aria-label="Pause" onclick="control('pause')">Ⅱ</button>
+                    <button aria-label="Stop" onclick="control('stop')">■</button>
+                    <button aria-label="Next track" onclick="control('next')">▶|</button>
+                </div>
 
-            <div class="volume">
-                <label for="volume">VOLUME</label>
-                <input id="volume" type="range"
-                       min="0" max="100" value="100"
-                       onchange="setVolume(this.value)">
-                <span id="volume-value">100%</span>
-            </div>
+                <div class="volume">
+                    <label for="volume">VOLUME</label>
+                    <div class="volume-control">
+                        <span aria-hidden="true">−</span>
+                        <input id="volume" type="range"
+                               min="0" max="100" value="100"
+                               onchange="setVolume(this.value)">
+                        <span aria-hidden="true">+</span>
+                    </div>
+                    <span id="volume-value">100%</span>
+                </div>
 
-            <div id="connection">Checking connection...</div>
+                <div id="connection" role="status" aria-live="polite">Checking connection...</div>
+            </section>
         </section>
 
         <section class="podcasts" aria-labelledby="podcasts-heading">
