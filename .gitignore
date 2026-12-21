@@ -6,3 +6,5 @@ __pycache__/
 podcast_subscriptions.json
 podcast_downloads.json
 podcast_refresh_state.json
+station_favorites.json
+station_favorites.json.lock

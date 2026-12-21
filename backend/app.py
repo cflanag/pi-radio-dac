@@ -20,6 +20,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
+try:
+    from . import stations as station_directory
+except ImportError:  # Direct `python backend/app.py` launch.
+    import stations as station_directory
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -34,6 +38,7 @@ MPD_PORT = int(os.getenv("MPD_PORT", "6600"))
 SUBSCRIPTIONS_FILE = Path(__file__).resolve().parent.parent / "podcast_subscriptions.json"
 DOWNLOADS_METADATA_FILE = Path(__file__).resolve().parent.parent / "podcast_downloads.json"
 PODCAST_REFRESH_STATE_FILE = Path(__file__).resolve().parent.parent / "podcast_refresh_state.json"
+STATION_FAVORITES_FILE = Path(__file__).resolve().parent.parent / "station_favorites.json"
 FEED_TIMEOUT_SECONDS = 8
 MAX_FEED_BYTES = 2 * 1024 * 1024
 MAX_ARTWORK_BYTES = 8 * 1024 * 1024
@@ -81,6 +86,9 @@ def station_for_stream(stream_uri):
     for station_id, station in RADIO_STATIONS.items():
         if station["stream_url"] == stream_uri:
             return {"id": station_id, "name": station["name"]}
+    for station in station_directory.load_favorites(STATION_FAVORITES_FILE):
+        if station["stream_url"] == stream_uri:
+            return {"id": station["id"], "name": station["name"]}
     return None
 
 
@@ -641,6 +649,75 @@ def play_station(station_id):
             "success": True,
             "station": {"id": station_id, "name": station["name"]},
         })
+    except Exception as error:
+        return jsonify({"error": "Could not start station: " + str(error)}), 502
+    finally:
+        if client:
+            try:
+                client.close()
+                client.disconnect()
+            except Exception:
+                pass
+
+
+@app.route("/api/stations/search")
+def search_stations():
+    query = request.args.get("q", "").strip()
+    if len(query) < 2 or len(query) > 80:
+        return jsonify({"error": "Enter between 2 and 80 characters to search."}), 400
+    try:
+        return jsonify({"stations": station_directory.search_directory(query)})
+    except RuntimeError as error:
+        return jsonify({"error": str(error)}), 502
+
+
+@app.route("/api/stations/favorites", methods=["GET", "POST"])
+def station_favorites():
+    if request.method == "GET":
+        return jsonify({"favorites": station_directory.load_favorites(STATION_FAVORITES_FILE)})
+
+    station = station_directory.normalize_station(request.get_json(silent=True))
+    if station is None:
+        return jsonify({"error": "Station details are incomplete."}), 400
+    try:
+        station["stream_url"] = validate_feed_url(station["stream_url"])
+    except InvalidFeedURL as error:
+        return jsonify({"error": str(error)}), 400
+    try:
+        favorites = station_directory.update_favorites(
+            STATION_FAVORITES_FILE, station_id=station["id"], station=station
+        )
+        return jsonify({"favorites": favorites, "station": station}), 201
+    except (OSError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@app.route("/api/stations/favorites/<station_id>", methods=["DELETE"])
+def remove_station_favorite(station_id):
+    try:
+        favorites = station_directory.update_favorites(STATION_FAVORITES_FILE, station_id=station_id)
+        return jsonify({"favorites": favorites})
+    except OSError as error:
+        return jsonify({"error": "Could not save favorites: " + str(error)}), 500
+
+
+@app.route("/api/stations/play", methods=["POST"])
+def play_directory_station():
+    station = station_directory.normalize_station(request.get_json(silent=True))
+    if station is None:
+        return jsonify({"error": "Station details are incomplete."}), 400
+    try:
+        stream_url = validate_feed_url(station["stream_url"])
+    except InvalidFeedURL as error:
+        return jsonify({"error": str(error)}), 400
+    client = None
+    try:
+        with mpd_queue_lock():
+            client = get_mpd()
+            client.clear()
+            song_id = client.addid(stream_url)
+            client.playid(song_id)
+        return jsonify({"success": True, "station": {"id": station["id"], "name": station["name"]}})
     except Exception as error:
         return jsonify({"error": "Could not start station: " + str(error)}), 502
     finally:

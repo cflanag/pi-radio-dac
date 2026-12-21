@@ -29,6 +29,20 @@
                         <span>WWOZ</span>
                     </button>
                 </div>
+                <form id="station-search-form" class="station-search-form">
+                    <label for="station-search">Find a station</label>
+                    <div class="station-search-entry">
+                        <input id="station-search" type="search" minlength="2" maxlength="80"
+                               placeholder="Station name" required>
+                        <button class="secondary-button" type="submit">Search</button>
+                    </div>
+                </form>
+                <p id="station-search-message" class="station-message" role="status" aria-live="polite"></p>
+                <div id="station-search-results" class="station-results" aria-label="Station search results"></div>
+                <div class="favorite-heading">Saved stations</div>
+                <div id="station-favorites" class="station-results" aria-label="Saved stations">
+                    <p class="station-message">Loading saved stations...</p>
+                </div>
             </aside>
 
             <section class="now-playing" aria-labelledby="now-playing-heading">

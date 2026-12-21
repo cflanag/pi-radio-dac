@@ -1,6 +1,8 @@
 let downloadedEpisodesByPath = Object.create(null);
 let latestStatusData = null;
 let currentArtworkKey = "";
+let stationFavorites = [];
+let lastStationSearchResults = [];
 
 function renderNowPlaying(data) {
     if (!data || !data.current || !data.status) return;
@@ -61,6 +63,134 @@ async function selectStation(button) {
             error.message || "Could not start this station.";
     } finally {
         buttons.forEach((item) => { item.disabled = false; });
+    }
+}
+
+function stationMeta(station) {
+    return [station.country, station.tags, station.codec].filter(Boolean).join(" · ");
+}
+
+function renderStationResults(container, stations, isFavoriteList = false) {
+    container.replaceChildren();
+    if (!stations.length) {
+        const empty = document.createElement("p");
+        empty.className = "station-message";
+        empty.textContent = isFavoriteList ? "Save stations from search to keep them here." : "No stations found. Try another name or genre.";
+        container.append(empty);
+        return;
+    }
+
+    stations.forEach((station) => {
+        const row = document.createElement("div");
+        row.className = "station-result";
+        const copy = document.createElement("div");
+        copy.className = "station-result-copy";
+        const name = document.createElement("span");
+        name.className = "station-result-name";
+        name.textContent = station.name;
+        copy.append(name);
+        const metaText = stationMeta(station);
+        if (metaText) {
+            const meta = document.createElement("span");
+            meta.className = "station-result-meta";
+            meta.textContent = metaText;
+            copy.append(meta);
+        }
+        const actions = document.createElement("div");
+        actions.className = "station-result-actions";
+        const play = document.createElement("button");
+        play.type = "button";
+        play.className = "station-play";
+        play.dataset.stationAction = "play";
+        play.textContent = "Play";
+        play.setAttribute("aria-label", "Play " + station.name);
+        const favorite = document.createElement("button");
+        favorite.type = "button";
+        favorite.dataset.stationAction = isFavoriteList ? "remove" : "favorite";
+        favorite.textContent = isFavoriteList ? "×" : (stationFavorites.some((item) => item.id === station.id) ? "★" : "☆");
+        favorite.setAttribute("aria-label", isFavoriteList ? "Remove " + station.name + " from saved stations" : "Save " + station.name);
+        favorite.title = favorite.getAttribute("aria-label");
+        actions.append(play, favorite);
+        row.append(copy, actions);
+        row.dataset.station = JSON.stringify(station);
+        container.append(row);
+    });
+}
+
+async function loadStationFavorites() {
+    const container = document.getElementById("station-favorites");
+    try {
+        const response = await fetch("/api/stations/favorites");
+        const data = await readApiResponse(response, "Could not load saved stations.");
+        stationFavorites = Array.isArray(data.favorites) ? data.favorites : [];
+        renderStationResults(container, stationFavorites, true);
+    } catch (error) {
+        container.textContent = error.message || "Could not load saved stations.";
+        container.classList.add("station-message");
+    }
+}
+
+async function searchStations(event) {
+    event.preventDefault();
+    const input = document.getElementById("station-search");
+    const message = document.getElementById("station-search-message");
+    const results = document.getElementById("station-search-results");
+    const query = input.value.trim();
+    if (query.length < 2) {
+        message.textContent = "Enter at least two characters.";
+        results.replaceChildren();
+        return;
+    }
+    message.textContent = "Searching stations...";
+    results.replaceChildren();
+    try {
+        const response = await fetch("/api/stations/search?q=" + encodeURIComponent(query));
+        const data = await readApiResponse(response, "Could not search stations.");
+        const stations = Array.isArray(data.stations) ? data.stations : [];
+        lastStationSearchResults = stations;
+        message.textContent = stations.length ? stations.length + " stations found" : "No stations found.";
+        renderStationResults(results, stations);
+    } catch (error) {
+        message.textContent = error.message || "Could not search stations.";
+    }
+}
+
+async function stationAction(event) {
+    const button = event.target.closest("button[data-station-action]");
+    const row = button && button.closest(".station-result");
+    if (!button || !row || button.disabled) return;
+    const station = JSON.parse(row.dataset.station);
+    const action = button.dataset.stationAction;
+    button.disabled = true;
+    try {
+        let response;
+        if (action === "play") {
+            response = await fetch("/api/stations/play", {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(station)
+            });
+            const result = await readApiResponse(response, "Could not start this station.");
+            if (result.station) renderStationSelection(result.station.id);
+            document.getElementById("connection").textContent = "Playing " + station.name;
+            await updateStatus();
+        } else if (action === "remove") {
+            response = await fetch("/api/stations/favorites/" + encodeURIComponent(station.id), { method: "DELETE" });
+            const data = await readApiResponse(response, "Could not remove this station.");
+            stationFavorites = data.favorites || [];
+            renderStationResults(document.getElementById("station-favorites"), stationFavorites, true);
+            renderStationResults(document.getElementById("station-search-results"), lastStationSearchResults);
+        } else {
+            response = await fetch("/api/stations/favorites", {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(station)
+            });
+            const data = await readApiResponse(response, "Could not save this station.");
+            stationFavorites = data.favorites || [];
+            renderStationResults(document.getElementById("station-favorites"), stationFavorites, true);
+            renderStationResults(document.getElementById("station-search-results"), lastStationSearchResults);
+        }
+    } catch (error) {
+        document.getElementById("station-search-message").textContent = error.message || "Station action failed.";
+    } finally {
+        button.disabled = false;
     }
 }
 
@@ -808,6 +938,9 @@ document.querySelector(".station-list").addEventListener("click", (event) => {
     const button = event.target.closest(".station-card[data-station-id]");
     if (button && !button.disabled) selectStation(button);
 });
+document.getElementById("station-search-form").addEventListener("submit", searchStations);
+document.getElementById("station-search-results").addEventListener("click", stationAction);
+document.getElementById("station-favorites").addEventListener("click", stationAction);
 document.getElementById("refresh-podcasts").addEventListener("click", refreshPodcastSubscriptions);
 document.getElementById("podcast-subscriptions").addEventListener("click", (event) => {
     const removeButton = event.target.closest(".subscription-remove");
@@ -844,3 +977,4 @@ document.getElementById("downloaded-episodes").addEventListener("click", (event)
 
 loadPodcastSubscriptions();
 loadDownloadedEpisodes();
+loadStationFavorites();
