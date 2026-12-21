@@ -172,6 +172,7 @@ async function stationAction(event) {
             if (result.station) renderStationSelection(result.station.id);
             document.getElementById("connection").textContent = "Playing " + station.name;
             await updateStatus();
+            setMainView("player");
         } else if (action === "remove") {
             response = await fetch("/api/stations/favorites/" + encodeURIComponent(station.id), { method: "DELETE" });
             const data = await readApiResponse(response, "Could not remove this station.");
@@ -933,12 +934,40 @@ async function removePodcastSubscription(button) {
     }
 }
 
+function setMainView(viewName, focusSearch = false) {
+    const isStations = viewName === "stations";
+    document.getElementById("player-view").hidden = isStations;
+    document.getElementById("stations-view").hidden = !isStations;
+    document.getElementById("player-tab").setAttribute("aria-selected", String(!isStations));
+    document.getElementById("stations-tab").setAttribute("aria-selected", String(isStations));
+    document.getElementById("player-tab").tabIndex = isStations ? -1 : 0;
+    document.getElementById("stations-tab").tabIndex = isStations ? 0 : -1;
+    document.getElementById("player-tab").classList.toggle("is-active", !isStations);
+    document.getElementById("stations-tab").classList.toggle("is-active", isStations);
+    if (focusSearch) document.getElementById("station-search").focus();
+}
+
+function handleMainTabKeydown(event) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const stationsSelected = event.currentTarget.id === "stations-tab";
+    const nextView = event.key === "Home" ? "player"
+        : event.key === "End" ? "stations"
+        : (stationsSelected ? "player" : "stations");
+    setMainView(nextView);
+    document.getElementById(nextView === "stations" ? "stations-tab" : "player-tab").focus();
+}
+
 document.getElementById("podcast-form").addEventListener("submit", addPodcast);
 document.querySelector(".station-list").addEventListener("click", (event) => {
     const button = event.target.closest(".station-card[data-station-id]");
     if (button && !button.disabled) selectStation(button);
 });
 document.getElementById("station-search-form").addEventListener("submit", searchStations);
+document.getElementById("player-tab").addEventListener("click", () => setMainView("player"));
+document.getElementById("stations-tab").addEventListener("click", () => setMainView("stations", true));
+document.getElementById("player-tab").addEventListener("keydown", handleMainTabKeydown);
+document.getElementById("stations-tab").addEventListener("keydown", handleMainTabKeydown);
 document.getElementById("station-search-results").addEventListener("click", stationAction);
 document.getElementById("station-favorites").addEventListener("click", stationAction);
 document.getElementById("refresh-podcasts").addEventListener("click", refreshPodcastSubscriptions);

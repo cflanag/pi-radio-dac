@@ -9,6 +9,14 @@
 </head>
 <body>
     <main class="app-shell">
+        <nav class="main-navigation" role="tablist" aria-label="PiRadio sections">
+            <button id="player-tab" class="main-tab is-active" type="button" role="tab"
+                    aria-selected="true" aria-controls="player-view" tabindex="0">Player</button>
+            <button id="stations-tab" class="main-tab" type="button" role="tab"
+                    aria-selected="false" aria-controls="stations-view" tabindex="-1">Find stations</button>
+        </nav>
+
+        <section id="player-view" class="main-view" role="tabpanel" aria-labelledby="player-tab">
         <section class="player" aria-label="Internet radio player">
             <header class="player-brand">
                 <div class="brand">PIRADIO <span>DAC</span></div>
@@ -28,20 +36,6 @@
                         <img src="/images/wwoz-90.7.jpg" alt="WWOZ 90.7 FM">
                         <span>WWOZ</span>
                     </button>
-                </div>
-                <form id="station-search-form" class="station-search-form">
-                    <label for="station-search">Find a station</label>
-                    <div class="station-search-entry">
-                        <input id="station-search" type="search" minlength="2" maxlength="80"
-                               placeholder="Station name" required>
-                        <button class="secondary-button" type="submit">Search</button>
-                    </div>
-                </form>
-                <p id="station-search-message" class="station-message" role="status" aria-live="polite"></p>
-                <div id="station-search-results" class="station-results" aria-label="Station search results"></div>
-                <div class="favorite-heading">Saved stations</div>
-                <div id="station-favorites" class="station-results" aria-label="Saved stations">
-                    <p class="station-message">Loading saved stations...</p>
                 </div>
             </aside>
 
@@ -134,6 +128,38 @@
                     Loading downloaded episodes...
                 </p>
                 <div id="downloaded-episodes" class="episode-list" aria-live="polite"></div>
+            </section>
+        </section>
+        </section>
+
+        <section id="stations-view" class="main-view station-browser" role="tabpanel"
+                 aria-labelledby="stations-tab" hidden>
+            <header class="browser-header">
+                <div>
+                    <h1>Find a station</h1>
+                    <p>Search the radio directory, then play or save a station.</p>
+                </div>
+            </header>
+            <form id="station-search-form" class="station-search-form">
+                <label for="station-search">Station name</label>
+                <div class="station-search-entry">
+                    <input id="station-search" type="search" minlength="2" maxlength="80"
+                           placeholder="Try a station name" required>
+                    <button class="action-button" type="submit">Search stations</button>
+                </div>
+            </form>
+            <p id="station-search-message" class="station-message" role="status" aria-live="polite"></p>
+            <section class="browser-section" aria-labelledby="search-results-heading">
+                <h2 id="search-results-heading">Search results</h2>
+                <div id="station-search-results" class="station-results station-results-grid"
+                     aria-label="Station search results"></div>
+            </section>
+            <section class="browser-section" aria-labelledby="favorite-heading">
+                <h2 id="favorite-heading">Saved stations</h2>
+                <div id="station-favorites" class="station-results station-results-grid"
+                     aria-label="Saved stations">
+                    <p class="station-message">Loading saved stations...</p>
+                </div>
             </section>
         </section>
     </main>

@@ -20,6 +20,31 @@ body {
 }
 
 .app-shell { width: 100%; max-width: 1680px; margin: 0 auto; }
+.main-navigation { display: flex; gap: 8px; margin: 0 0 14px; padding: 5px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); width: fit-content; }
+.main-tab { min-width: 120px; min-height: 44px; padding: 0 18px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 700; }
+.main-tab:hover { color: #f0f3f5; }
+.main-tab.is-active { border-color: #3a555e; background: #1d282e; color: #f0f3f5; }
+.main-view[hidden] { display: none; }
+.station-browser { padding: clamp(22px, 3vw, 42px); border: 1px solid var(--border); border-radius: 22px; background: var(--panel); box-shadow: 0 15px 45px #0008; }
+.browser-header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 28px; }
+.browser-header h1 { margin: 0 0 8px; font-size: clamp(30px, 4vw, 42px); }
+.browser-header p { margin: 0; color: var(--muted); font-size: 16px; }
+.station-browser .station-search-form { max-width: 820px; margin: 0 0 30px; }
+.station-browser .station-search-form label { margin-bottom: 9px; }
+.station-browser .station-search-entry { gap: 10px; }
+.station-browser .station-search-entry input { padding: 14px 16px; font-size: 16px; }
+.station-browser .station-search-entry .action-button { min-height: 48px; }
+#station-search-message { min-height: 18px; margin: -19px 0 26px; }
+.browser-section { margin-top: 28px; }
+.browser-section h2 { margin: 0 0 12px; font-size: 18px; }
+.station-browser .station-results-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); max-height: none; overflow: visible; gap: 12px; }
+.station-browser .station-result { min-height: 132px; flex-direction: column; justify-content: space-between; padding: 15px; border-radius: 13px; }
+.station-browser .station-result-name { font-size: 16px; }
+.station-browser .station-result-meta { margin-top: 7px; font-size: 12px; }
+.station-browser .station-result-actions { width: 100%; justify-content: flex-end; margin-top: 8px; }
+.station-browser .station-result-actions button { min-width: 74px; min-height: 42px; font-size: 14px; }
+.station-browser .station-result-actions button[data-station-action="favorite"], .station-browser .station-result-actions button[data-station-action="remove"] { min-width: 44px; font-size: 20px; }
+.station-browser input:focus-visible, .main-tab:focus-visible, .station-browser button:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 .player, .podcasts {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -180,6 +205,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     .controls button { min-width: 0; }
     .controls .main-button { min-width: 0; }
     .podcasts { padding: 20px 16px; }
+    .main-navigation { width: 100%; }
+    .main-tab { flex: 1; min-width: 0; }
+    .station-browser { padding: 20px 16px; }
+    .browser-header { align-items: flex-start; }
+    .station-browser .station-search-entry { flex-direction: column; }
+    .station-browser .station-search-entry .action-button { width: 100%; }
     .feed-entry, .podcast-library { align-items: stretch; flex-direction: column; }
     .action-button, .podcasts-header .secondary-button, .podcast-library > .secondary-button { width: 100%; }
     .podcasts-header { align-items: stretch; flex-direction: column; gap: 10px; }
